@@ -99,7 +99,45 @@ PY
 
 echo "    再装 torch（$TORCH_CU）—— 必须放最后并强制重装，"
 echo "    否则 mjlab/mujoco-warp 的依赖会把 torch 升级成与驱动不匹配的 CUDA 版本"
-uv pip install --index-url "https://download.pytorch.org/whl/$TORCH_CU" --force-reinstall torch
+# 索引可覆盖（2026-11-23）：download.pytorch.org 国内机房常慢/不通。换普通 PyPI
+# 镜像拿 torch 的默认 CUDA 构建也行（PyPI 的 torch 2.x 默认 cu12x wheel，
+# 驱动 CUDA >= 12.4 都能跑）：
+#   TORCH_INDEX=https://mirrors.aliyun.com/pypi/simple/ bash scripts/bootstrap_gpu.sh
+# ⚠️ 若报 pypi.nvidia.com / pypi.nvidia.cn 超时：那是服务器残留的 NVIDIA
+#    extra-index 在抢 nvidia-* 依赖的解析（uv 的索引优先级与 pip 不同），
+#    按下方 [ERR] 提示清理后重跑，换 TORCH_INDEX 也救不了残留配置。
+TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/$TORCH_CU}"
+if ! uv pip install --index-url "$TORCH_INDEX" --force-reinstall torch; then
+  cat <<'EOS'
+
+[ERR] torch 安装失败（绝大多数是索引源/网络问题）。按顺序排查：
+
+  1) 报错 URL 里出现 pypi.nvidia.com / pypi.nvidia.cn ？
+     = 这台服务器残留了 NVIDIA 的 extra-index 配置（pip.conf / uv.toml /
+       环境变量），uv 解析 nvidia-cublas-cu12 等依赖时被它抢走并超时。
+       本仓库与 mjlab/mujoco-warp 都不声明这个源，一定是环境残留。
+     找出来源：
+       env | grep -iE 'pip_|pip$|uv_|uv$' | grep -viE 'path|prompt'
+       cat ~/.config/pip/pip.conf /etc/pip.conf ~/.pip/pip.conf 2>/dev/null
+       cat ~/.config/uv/uv.toml /etc/uv/uv.toml 2>/dev/null
+     删掉其中指向 pypi.nvidia.* 的 extra-index-url / [[tool.uv.index]] 行，
+     或临时清掉环境变量后重跑：
+       unset UV_INDEX_URL UV_EXTRA_INDEX_URL UV_DEFAULT_INDEX \
+             PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_FIND_LINKS
+       bash scripts/bootstrap_gpu.sh
+
+  2) 只是 download.pytorch.org 不通/太慢：换普通 PyPI 镜像装 torch
+     默认 CUDA 构建（驱动 >= 12.4 即可）：
+       TORCH_INDEX=https://mirrors.aliyun.com/pypi/simple/ \
+         bash scripts/bootstrap_gpu.sh
+
+  3) 仍失败就手动装 torch，再重跑本脚本（venv 就绪后会跳过已装步骤）：
+       source .venv/bin/activate
+       uv pip install --index-url https://mirrors.aliyun.com/pypi/simple/ \
+         --force-reinstall torch
+EOS
+  exit 1
+fi
 
 echo "==> [6/6] 校验 GPU 与无头 EGL 离屏渲染"
 cat > /tmp/_egl_test.py <<'PY'
