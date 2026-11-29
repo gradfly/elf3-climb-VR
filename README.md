@@ -79,7 +79,11 @@ run_sim.bat onnx stairs
   或「螃蟹步横移上楼」(`motion_crab`) 回放；**回放列表第一项**是五段连贯表演
   (`?motion=showcase`：贴地爬行 → 起立 → 高跳 → 走正步 → 敬礼，1909 帧 / 38.2 s，
   `web/tools/bake_showcase.py` 拼接，详见 `web/README.md`)。
-- 自检验证：`node tools/verify.mjs http://localhost:8080/`（130 项，含五段连贯表演专项）。
+- 自检验证：`node tools/verify.mjs http://localhost:8080/`（含五段连贯表演专项）。
+- VR 手柄面键：左手 **X = 单人**、**Y = 矩阵 8×12**（等价点菜单里的两个场景按钮）；
+  右手 **A = 上一段回放**、**B = 下一段回放**（回放下拉前后循环）。按下沿触发 + 短震动，
+  动作统一走 `#panel` 的 DOM `change` 事件，桌面 HUD / 头显贴图面板同步刷新
+  （详见 `web/README.md` §4、§7.4）。
 - 头显里的设置面板：WebXR 不合成 DOM，`js/xrpanel.js` 把 `#panel` 的控件投影成一块
   CanvasTexture 平面（扳机点击、摇杆按下收起/展开）。头显面板按 `LAYOUT` 白名单只保留
   最小两栏集合（场景：单选 / 回放 / 从头播放·继续；视角：6 个视角键 / 视角跟随机器人），

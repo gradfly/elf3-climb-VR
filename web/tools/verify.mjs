@@ -1055,6 +1055,70 @@ try {
     matTest.lamFlag === 'lambert' && matTest.flag === 'lambert',
     `${matTest.lamFlag} → ${matTest.flag}`);
 
+  // 7.12 手柄面键：VRNav 按下沿派发 + main.js 走 DOM 事件切场景 / 切回放
+  const faceTest = await evalJs(ws, `(async()=>{
+    const $=id=>document.getElementById(id);
+    const nav=__elf.vrNav;
+    // (a) 假 inputSources 验边沿触发：按住 3 帧只算一次，松开再按才算第二次
+    const calls=[], prev=nav.onFaceButton;
+    nav.onFaceButton=(h,i)=>calls.push(h+':'+i);
+    const src=(hand,idx)=>({handedness:hand,gamepad:{buttons:[0,1,2,3,4,5].map(n=>({pressed:n===idx}))}});
+    const hold=src('left',4);
+    nav.pollFaceButtons([hold]); nav.pollFaceButtons([hold]); nav.pollFaceButtons([hold]);
+    const heldCalls=calls.length;
+    nav.pollFaceButtons([]); nav.pollFaceButtons([hold]);
+    const releasedCalls=calls.length;
+    nav.pollFaceButtons([]); nav.onFaceButton=prev;
+    // (b) 左手 X/Y → 菜单「单人」/「矩阵 8×12」
+    const snap=()=>({mode:__elf.sceneMode,grid:!!__elf.mjScene.grid,
+      checked:[...document.querySelectorAll('input[name="opt-scene"]')].filter(i=>i.checked).map(i=>i.value),
+      hud:$('hud-scene').textContent.trim()});
+    __elf.vrFaceButton('left',4); const single=snap();
+    __elf.vrFaceButton('left',5); const matrix=snap();
+    // (c) 右手 B/A → 回放下拉后/前循环；只查同步 value，数据加载是异步的
+    const sel=$('opt-motion'), opts=[...sel.options].map(o=>o.value);
+    const v0=sel.value;
+    __elf.vrFaceButton('right',5); const next=sel.value;
+    __elf.vrFaceButton('right',4); const back=sel.value;
+    // (d) 覆盖层打开时按 B：面键主动 refresh()，高亮当场跟着跳（不必等 1/3 s 轮询）
+    __elf.uiMode('vr');
+    const p=__elf.xrPanel;
+    p.tap('select:opt-motion');
+    const openItems=p._overlay?p._overlay.items.map(i=>i.value):[];
+    __elf.vrFaceButton('right',5); const v1=sel.value;
+    const litNow=p._overlay?p._overlay.items.filter(i=>i.on).map(i=>i.value):[];
+    await new Promise(k=>setTimeout(k,150));
+    const lit=p._overlay?p._overlay.items.filter(i=>i.on).map(i=>i.value):[];
+    p.tap('overlay:close'); __elf.uiMode(null);
+    await __elf.setMotion('off');    // 还原，别影响 §8 的 URL 参数路径
+    return {heldCalls,releasedCalls,calls,single,matrix,v0,next,back,opts,openItems,v1,litNow,lit,
+      help:[...document.querySelectorAll('#help .col p')].map(p=>p.textContent.trim())};
+  })()`);
+  check('面键只在按下沿触发（按住 3 帧 = 1 次，松开再按 = 第 2 次）',
+    faceTest.heldCalls === 1 && faceTest.releasedCalls === 2
+      && faceTest.calls.join(',') === 'left:4,left:4',
+    `held=${faceTest.heldCalls}, released=${faceTest.releasedCalls}, ${faceTest.calls.join(',')}`);
+  check('左手 X → 单人、Y → 矩阵 8×12（DOM 单选 + HUD + 实例同步）',
+    faceTest.single.mode === 'single' && faceTest.single.grid === false
+      && faceTest.single.checked.join() === 'single' && faceTest.single.hud === '单人'
+      && faceTest.matrix.mode === 'matrix' && faceTest.matrix.grid === true
+      && faceTest.matrix.checked.join() === 'matrix' && faceTest.matrix.hud.includes('矩阵'),
+    JSON.stringify({single:faceTest.single,matrix:faceTest.matrix}));
+  check('右手 B → 下一段回放、A → 上一段回放（下拉前后循环并可回到原值）',
+    faceTest.opts.length > 2
+      && faceTest.next === faceTest.opts[(faceTest.opts.indexOf(faceTest.v0)+1)%faceTest.opts.length]
+      && faceTest.back === faceTest.v0 && faceTest.next !== faceTest.v0,
+    faceTest.v0+' → '+faceTest.next+' → '+faceTest.back);
+  check('下拉覆盖层打开时按 B，选中高亮立即切到新回放（无需等 DOM 轮询）',
+    faceTest.openItems.length > 2 && faceTest.litNow.length === 1
+      && faceTest.litNow[0] === faceTest.v1 && faceTest.lit[0] === faceTest.v1
+      && faceTest.v1 !== faceTest.v0,
+    `按下即 ${JSON.stringify(faceTest.litNow)} / 稍后 ${JSON.stringify(faceTest.lit)} / 当前 ${faceTest.v1}`);
+  check('HUD 操作说明已同步成新按键（旧 A/X、B/Y 文案不再误导）',
+    faceTest.help.some(t=>t.includes('X = 单人') && t.includes('B = 下一段回放'))
+      && !faceTest.help.some(t=>t.includes('A / X = 把机器人摆到正前方')),
+    faceTest.help.find(t=>t.includes('X = 单人')) || '未找到');
+
   // 8. URL 参数路径（一键脚本 start_vr_motion.bat / .sh 走的就是这条）
   const q = `${url}${url.includes('?') ? '&' : '?'}motion=fight_policy&speed=0.5&follow=0`;
   await rpc(ws, 'Page.navigate', { url: q });

@@ -509,6 +509,8 @@ async function boot() {
     THREE, renderer, scene, camera, controls, stage, mjScene, vrNav, xr, xrPanel,
     mujoco, model, data, applyView, setMotion, restoreStandPose,
     setSceneMode, setTerrain, applyMotionView, uiMode: applyUiMode,
+    // 面键动作（自检 / 调试用）：__elf.vrFaceButton('left', 4) 等价于按左手 X
+    vrFaceButton: handleFaceButton, cycleMotion, selectSceneMode,
     stats: () => mjScene && mjScene.stats,
     // 左右眼现场体检：__elf.xrDiag()（见文件末尾），排查「单眼丢物体」用
     xrDiag,
@@ -1169,6 +1171,9 @@ function setupXR() {
 
   vrNav = new VRNav({ THREE, renderer, camera, scene, stage });
   vrNav.init();
+  // 面键：左手 X/Y → 单人 / 矩阵 8×12；右手 A/B → 上一段 / 下一段回放。
+  // VRNav 只派发按下沿，具体动作统一走 #panel 的 DOM 事件（见 handleFaceButton）。
+  vrNav.onFaceButton = handleFaceButton;
   // 手动转向 = 用户主动接管观察角度：关掉「视角跟随机器人」并同步面板复选框，
   // 与 applyView() 里点视角预设的处理一致（否则转大角度会被 autoFollow 慢慢拉回）。
   vrNav.onManualTurn = () => {
@@ -1209,7 +1214,68 @@ function refreshHudMode() {
   else el.textContent = '静止站立';
 }
 
+/**
+ * 头显手柄面键 → 菜单动作（由 VRNav.pollFaceButtons 的按下沿触发）。
+ *   left  buttons[4] X → 「单人」   · left  buttons[5] Y → 「矩阵 8×12」
+ *   right buttons[4] A → 上一段回放 · right buttons[5] B → 下一段回放
+ *
+ * 不直接调 setSceneMode / setMotion：统一改成触发 #panel 控件的 change 事件，
+ * 桌面面板、HUD、头显贴图面板（每 1/3 s 读 DOM 重画）三处状态才会一致，
+ * 也不会出现「菜单按钮点了没反应但状态变了」这类两套真值。
+ */
+function handleFaceButton(hand, index) {
+  if (hand === 'left') {
+    if (index === 4) return selectSceneMode('single');   // X
+    if (index === 5) return selectSceneMode('matrix');   // Y
+  } else if (hand === 'right') {
+    if (index === 4) return cycleMotion(-1);             // A
+    if (index === 5) return cycleMotion(1);              // B
+  }
+  return false;
+}
+
+/** 等价于点菜单里的「单人 / 矩阵 8×12」单选按钮；已是该模式就不重复重建 96 份实例 */
+function selectSceneMode(mode) {
+  const el = document.querySelector(`input[name="opt-scene"][value="${mode}"]`);
+  if (!el) return false;
+  if (!el.checked) {
+    el.checked = true;
+    el.dispatchEvent(new Event('change'));   // setupUI → setSceneMode(mode)
+    if (xrPanel) xrPanel.refresh();          // 头显面板立即跟上，不等 1/3 s 轮询
+  }
+  return true;
+}
+
+/** 回放下拉按当前值前后循环（含「关闭（静止站立）」），到头绕回另一端 */
+function cycleMotion(step) {
+  const sel = $('opt-motion');
+  if (!sel || sel.options.length < 2) return false;
+  const opts = [...sel.options];
+  const cur = Math.max(0, opts.findIndex((o) => o.value === sel.value));
+  const n = opts.length;
+  const next = opts[((cur + step) % n + n) % n];
+  if (next.value === sel.value) return false;
+  sel.value = next.value;
+  sel.dispatchEvent(new Event('change'));    // setupUI → setMotion(name)，异步加载有 motionReqId 防串
+  if (xrPanel) xrPanel.refresh();            // 下拉覆盖层开着时，选中高亮当场跟着跳
+  const label = next.textContent.trim();
+  log(`· 手柄切换回放：${label}`);
+  toast(`回放：${label}`, 2200);            // 桌面镜像可见；头显里靠面板下拉刷新 + 短震动
+  return true;
+}
+
+/**
+ * HUD「操作说明」里那行 A/X、B/Y 是 index.html 的静态文案（该文件由用户维护、不改），
+ * 只在它仍是旧文案时替换一次；用户自己改过的说明不会被覆盖。
+ */
+function syncFaceButtonHelp() {
+  const p = [...document.querySelectorAll('#help .col p')]
+    .find((e) => e.textContent.includes('A / X') && e.textContent.includes('B / Y'));
+  if (p) p.textContent = 'X = 单人 · Y = 矩阵 8×12 · A = 上一段回放 · B = 下一段回放';
+}
+
 function setupUI() {
+  syncFaceButtonHelp();
   // 场景：单人 / 矩阵（默认矩阵）
   for (const el of document.querySelectorAll('input[name="opt-scene"]')) {
     el.addEventListener('change', () => { if (el.checked) setSceneMode(el.value); });

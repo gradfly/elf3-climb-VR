@@ -32,7 +32,9 @@
  * 交互
  * ----
  *   扳机 / 侧键 = 点击（手势追踪没有扳机时也走 squeeze）
- *   左摇杆按下  = 收起 / 展开
+ *   左 / 右摇杆按下 = 收起 / 展开
+ *   左手 X / Y = 单人 / 矩阵 8×12，右手 A / B = 上一段 / 下一段回放
+ *     （由 VRNav 派发按下沿，main.js 改 #panel 的 DOM 并派 change，面板自动跟着重画）
  *   标题栏四个按钮：50%/100% 透明度 / 归位 / 退出（结束 XR 会话）/ 收起
  *
  * 无头自检
@@ -276,6 +278,21 @@ export class XRPanel {
 
   toggle() { return this.visible ? this.hide() : this.show(); }
 
+  /**
+   * 外部直接改了 #panel 的 DOM（手柄面键切场景 / 切回放）时立即重画一次，
+   * 不必等 1/3 s 的签名轮询；按键是低频操作，一次同步重绘不会变成长任务。
+   * 头显里最直观的收益：下拉覆盖层开着按 A/B，选中高亮当场跟着跳。
+   */
+  refresh() {
+    if (!this.visible) return this;
+    if (this._rebuildTimer) {          // 合并窗口里挂着的定时器由这次同步重绘取代
+      clearTimeout(this._rebuildTimer);
+      this._rebuildTimer = null;
+    }
+    this._scheduleRebuild(0);
+    return this;
+  }
+
   /** 收起成小签（位置留在原处，点了会在当前视线前重新展开） */
   collapse() {
     if (!this.visible) return this;
@@ -366,7 +383,7 @@ export class XRPanel {
     return this;
   }
 
-  /** 轮询左右摇杆按下 → 收起/展开（VRNav 只用 axes 和 A/B/X/Y，不冲突） */
+  /** 轮询左右摇杆按下（buttons[3]）→ 收起/展开；VRNav 只管 axes 与 buttons[4]/[5]，不抢键 */
   _pollStick() {
     const session = this.renderer.xr.getSession ? this.renderer.xr.getSession() : null;
     if (!session) return;
@@ -1026,6 +1043,11 @@ export class XRPanel {
     const W = this._canvas.width;
     const H = this._canvas.height;
     const ov = this._overlay;
+
+    // 面键（右手 A/B）也能改回放：覆盖层打开期间要按 DOM 现值重算选中态，
+    // 否则列表一直高亮打开时的那一项，和主面板显示的新回放对不上。
+    const sel = document.getElementById(ov.id);
+    if (sel) for (const it of ov.items) it.on = it.value === sel.value;
 
     ctx.fillStyle = 'rgba(6,10,16,0.92)';
     ctx.fillRect(0, 0, W, H);

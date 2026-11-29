@@ -6,6 +6,10 @@
  *    「移动」通过平移/旋转装着整个模型世界的 stage 组来实现，等价于世界坐标系漫游。
  *  - 参考空间用 local-floor：用户脚踩的就是 y=0 平面，正好与 MuJoCo 地面 z=0 重合。
  *  - 进入 VR 的瞬间自动把机器人摆到用户正前方并转成正面朝向，避免用户需要自己找。
+ *  - 面键（xr-standard 的 buttons[4]/[5]，即 A/B/X/Y）不再用来摆位 / 复位：
+ *    这里只按「按下沿」派发 onFaceButton(hand, index, src)，具体动作由 main.js
+ *    走 #panel 的 DOM 事件实现（左手 X/Y = 单人 / 矩阵，右手 A/B = 上/下一段回放）。
+ *    边沿触发是必须的 —— 按住 1 s 在 72 Hz 下会被轮询 72 次，重复切场景 / 切回放。
  */
 
 // 右摇杆连续转向：死区内完全不响应（挡住摇杆回中漂移），推到底的角速度见 turnSpeed。
@@ -37,6 +41,11 @@ export class VRNav {
     // 手动转向 = 用户主动接管观察角度：回调让上层关掉自动跟随（和点视角预设一致），
     // 否则连续转过大角度后 autoFollow 会慢慢把世界拉回正前方，看着像「转不动」。
     this.onManualTurn = null;
+    // 面键回调：(hand, index, inputSource) => void
+    //   hand = 'left' | 'right'；index = 4（X / A）或 5（Y / B）。
+    //   VRNav 不碰业务逻辑，main.js 里绑到场景 / 回放切换；自检可直接传假 inputSources。
+    this.onFaceButton = null;
+    this._faceHeld = new Set();   // 上一帧按住的 `${hand}:${index}`，用于边沿触发
     this.robotWorld = new THREE.Vector3();  // 机器人当前世界位置（由 main.js 每帧更新）
     // 舒适窗口：机器人在这个范围内就完全不动，避免和用户自己的摇杆移动打架
     this.followWindow = { min: 1.7, max: 4.8, front: -0.25 };
@@ -107,6 +116,11 @@ export class VRNav {
     renderer.xr.addEventListener('sessionstart', () => {
       // 会话刚建立时头部姿态还没生效，标一个待处理，下一帧真正摆位
       this.recenterRequested = true;
+      this._faceHeld.clear();
+    });
+    renderer.xr.addEventListener('sessionend', () => {
+      // 退出时可能正按着某个面键；不清空的话下次进会话的第一次按下会被当成「仍按住」。
+      this._faceHeld.clear();
     });
   }
 
@@ -268,7 +282,6 @@ export class VRNav {
     if (!session) return;
 
     let moveX = 0, moveY = 0, turn = 0;
-    let recenterBtn = false, resetBtn = false;
 
     for (const src of session.inputSources) {
       const gp = src.gamepad;
@@ -286,20 +299,11 @@ export class VRNav {
       } else {
         moveX = sx; moveY = -sy; // 未知手别：当成移动
       }
-
-      const btns = gp.buttons || [];
-      const pressed = (i) => !!(btns[i] && btns[i].pressed);
-      if (src.handedness === 'right') {
-        if (pressed(4)) recenterBtn = true; // A / X
-        if (pressed(5)) resetBtn = true;    // B / Y
-      } else {
-        if (pressed(4)) recenterBtn = true;
-        if (pressed(5)) resetBtn = true;
-      }
     }
 
-    if (recenterBtn) this.recenterRequested = true;
-    if (resetBtn) this.resetStage();
+    // A/B/X/Y 交给上层（见 onFaceButton）；摇杆按下 buttons[3] 仍归 xrpanel 收起/展开，
+    // 扳机 / 侧键 buttons[0..1] 归面板射线点击，互不抢键。
+    this.pollFaceButtons(session.inputSources);
 
     // —— 平移 ——
     const mag = Math.hypot(moveX, moveY);
@@ -326,5 +330,43 @@ export class VRNav {
       this._rotateAroundHead(Math.sign(turn) * this.turnSpeed * t * step);
       if (this.onManualTurn) this.onManualTurn();
     }
+  }
+
+  // ------------------------------------------------------------------ 面键
+  /**
+   * 轮询 A/B/X/Y 的**按下沿**。WebXR `xr-standard` 的按钮布局：
+   *   0 扳机 · 1 侧键 · 2 触摸板 · 3 摇杆 · 4 X(左)/A(右) · 5 Y(左)/B(右)
+   * 只认 left / right；未知 handedness 的输入源直接跳过，宁可不响应，也别把
+   * 「哪只手」猜错后把切场景当成切回放。
+   *
+   * 单独抽成方法是为了无头自检能直接喂假 inputSources，不必起 XR 会话。
+   * @param {Iterable<object>} sources session.inputSources（或结构相同的假数据）
+   */
+  pollFaceButtons(sources) {
+    const held = new Set();
+    for (const src of sources || []) {
+      const hand = src.handedness;
+      if (hand !== 'left' && hand !== 'right') continue;
+      const btns = src.gamepad?.buttons || [];
+      for (const idx of [4, 5]) {
+        if (!btns[idx]?.pressed) continue;
+        const key = `${hand}:${idx}`;      // 一只手一个输入源，够区分四个面键
+        held.add(key);
+        if (this._faceHeld.has(key)) continue;   // 按住不放只算一次
+        this.onFaceButton?.(hand, idx, src);
+        this._pulse(src);                       // 头显里看不到 DOM toast，短震一下当确认
+      }
+    }
+    this._faceHeld = held;
+  }
+
+  /** 面键确认用的轻微触觉反馈（没有 hapticActuators 的设备静默跳过） */
+  _pulse(src) {
+    try {
+      const act = src.gamepad?.hapticActuators?.[0];
+      if (!act || typeof act.pulse !== 'function') return;
+      const r = act.pulse(0.25, 20);
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch { /* 触觉不可用时不影响按键 */ }
   }
 }
