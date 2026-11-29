@@ -142,7 +142,7 @@ def check_common(tag: str, d: dict, expect_loop: bool, m, data, gids, ix) -> Non
             ok(seam < TOL_JUMP, "循环末帧→首帧是正常一帧推进",
                f"max|Δ|={seam:.4f} rad")
     else:
-        ok(bool(d["meta"].get("loop")) is False, "单段：播完冻结末帧",
+        ok(bool(d["meta"].get("loop")) is False, "单段：首尾不同相位标记",
            f"loop={d['meta'].get('loop')}")
     d["lows"] = lows
 

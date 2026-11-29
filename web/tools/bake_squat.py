@@ -9,8 +9,8 @@
 head_z / head_y 两个被动关节），并且**没有 onnxruntime**。所以这里不现算策略，
 只把每个控制步（50 Hz）的全量 qpos 按关节名对齐后写成 float32 二进制：
 
-    assets/motion_squat_down.bin  / .json    单段下蹲，播完冻结在蹲姿
-    assets/motion_squat_up.bin    / .json    单段起立，播完冻结在站姿
+    assets/motion_squat_down.bin  / .json    单段下蹲，首尾不同相位（网页端自动循环）
+    assets/motion_squat_up.bin    / .json    单段起立，首尾不同相位（网页端自动循环）
     assets/motion_squat_cycle.bin / .json    下蹲 + 保持 + 起立 + 保持，无缝循环
 
 三段都是**纯运动学参考轨迹**（和「参考动作 · 打拳」同类），不是 RL 策略闭环
@@ -309,7 +309,7 @@ def main() -> int:
 
     print(f"\n耗时 {time.time()-t0:.1f} s")
     print("浏览器打开：http://localhost:8080/?motion=squat_cycle")
-    print("（或 ?motion=squat_down / squat_up 单段播放，播完冻结在末帧）")
+    print("（或 ?motion=squat_down / squat_up 单段回放，网页端同样自动循环）")
     return 0
 
 

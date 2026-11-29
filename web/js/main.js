@@ -33,8 +33,35 @@ const CFG = {
   xrFloorOpacity: 0.3,            // 半透明 VR（透视）时地面网格的不透明度
 };
 
-/** 矩阵场景的行列与间距（米，MuJoCo 坐标；整体以原点为中心） */
-const GRID = { rows: 8, cols: 12, pitchX: 1.08, pitchZ: 1.17 };
+/**
+ * 回放列表置顶项：五段连贯表演（web/tools/bake_showcase.py 生成）。
+ *
+ * index.html 的 #panel DOM 由用户自行维护，这里**不改动 HTML**，改为在模块加载
+ * 时往 <select id="opt-motion"> 插入一个 option：插在「关闭（静止站立）」之后，
+ * 也就是第一个动作回放项。VR 面板（xrpanel.js）是运行时读 DOM options 生成下拉
+ * 覆盖层的，插入发生在它读取之前，头显里同样能看到、能选中这一项。
+ */
+const FEATURED_MOTION = {
+  value: 'showcase',
+  label: '参考动作 · 连贯表演（爬行→起立→高跳→正步→敬礼）',
+};
+(function injectFeaturedMotion() {
+  const sel = document.getElementById('opt-motion');
+  if (!sel || [...sel.options].some((o) => o.value === FEATURED_MOTION.value)) return;
+  const opt = document.createElement('option');
+  opt.value = FEATURED_MOTION.value;
+  opt.textContent = FEATURED_MOTION.label;
+  const off = [...sel.options].find((o) => o.value === 'off');
+  sel.insertBefore(opt, off ? off.nextSibling : sel.firstChild);
+})();
+
+/**
+ * 矩阵场景的行列与间距（米，MuJoCo 坐标；整体以原点为中心）。
+ *   pitchX —— 列间距／横向（MuJoCo y，three -x），默认 1.2 m
+ *   pitchZ —— 行间距／纵向（MuJoCo x，three -z），默认 1.6 m
+ * 改这里即可；面板与 URL 均不提供间距控件。改动后请同步 VIEWS.grid 机位与说明文案。
+ */
+const GRID = { rows: 8, cols: 12, pitchX: 1.2, pitchZ: 1.6 };
 
 // ---------------------------------------------------------------- 启动期画质参数
 /**
@@ -220,7 +247,7 @@ let following = true;  // 视角是否跟随机器人
 let sceneMode = 'matrix';     // 场景：'single' 单人 / 'matrix' 8×12 矩阵（默认矩阵）
 let terrainWanted = { stairs: true, crab: false };  // 当前回放需要的地形（矩阵模式下暂存，退出时恢复）
 let motionHudAcc = 0;
-let motionPausedUi = false;   // 暂停按钮当前显示的状态（冻结末帧时自动同步）
+let motionPausedUi = false;   // 暂停按钮当前显示的状态（?once=1 冻结末帧时自动同步）
 let keyLight = null;          // 主方向光（投阴影那盏），VR 降载时关它的 castShadow
 let inXR = false;             // 当前是否处于"XR 降载"状态（由 enterXRQuality 置位）
 let preXr = null;             // 进 VR 前的 { shadows }，退出时还原阴影（场景保留 VR 里的选择）
@@ -283,10 +310,11 @@ const VIEWS = {
   // 正步 / 敬礼：机器人正面朝 three −Z（见 mjscene 的 yaw = +PI/2），所以
   // 正面 3/4 机位必须站在 −Z 一侧，否则看到的是后背（旧配置就吃到这个坑）。
   parade: { pos: [-1.45, 1.15, -1.75], target: [0, 0.98, 0] },
-  // 矩阵场景：8 行 × 12 列（间距 1.08 / 1.17 m）铺开约 13 m × 8 m，机位要退到十几米外
+  // 矩阵场景：8 行 × 12 列（横向 1.2 / 纵向 1.6 m）铺开约 14 m × 12 m，机位要退到十几米外
   // 并俯视 10°，否则前排会把后排全挡住；目标点抬到 0.4 m，避免整片机器人挤在画面下半部。
-  // 这组位置按「16:9 下整片四角落在 NDC 0.9 以内」反解（列数 16→12 后横向收窄 3.2 m）。
-  grid:  { pos: [8.24, 1.40, -7.19], target: [0, 0.40, 0] },
+  // 这组位置按「16:9 下整片四角落在 NDC 0.9 以内」反解；间距从 1.08/1.17 放大到
+  // 1.2/1.6 后沿原视线方向后退约 8%（旧 [8.24, 1.40, -7.19]），否则最外列会切出画面。
+  grid:  { pos: [8.90, 1.48, -7.77], target: [0, 0.40, 0] },
   wide:  { pos: [7.20, 4.60, 10.5], target: [1.6, 0.90, 0] },
   // 高跳：略高的 3/4 机位，跟随看腾空弧线（机器人朝 +X，前跳幅度很小，基本原地起跳）
   jump:  { pos: [2.40, 1.60, 2.40], target: [0, 1.00, 0] },
@@ -295,6 +323,10 @@ const VIEWS = {
   // 落点和「双脚后伸」的幅度；目标点压到 0.45 m，别用站立回放的 0.95 m
   // （否则趴下后机器人整只掉到画面下缘）。视角跟随会带着相机一起平移。
   crawl: { pos: [1.65, 1.02, -1.10], target: [0, 0.42, -0.15] },
+  // 五段连贯表演：38 s 里既有 0.10 m 的趴姿又有 1.03 m 的站姿、累计前进 4.19 m，
+  // 单个固定机位照顾不了全程。取中距离 3/4 机位 + 目标点压到 0.78 m，靠视角跟随
+  // 平移保持构图；别用 crawl 的低机位（站姿段只能看到下半身）。
+  showcase: { pos: [2.80, 1.45, 2.60], target: [0, 0.78, 0] },
 };
 
 function applyView(name) {
@@ -561,7 +593,7 @@ async function boot() {
 }
 
 /**
- * 空闲期预取全部回放数据（14 段 / 3.5 MB）。
+ * 空闲期预取全部回放数据（15 段 / 3.8 MB）。
  *
  * 现在 `MotionPlayer.load` 是纯按需的：切一段要等 json + bin 两个往返
  * （Wi-Fi 上 0.3~2 s），而 VR 里那 1~2 s 就是纯黑/冻帧。全部预取之后切段是同步的。
@@ -586,7 +618,7 @@ function schedulePrefetch() {
 }
 
 // ---------------------------------------------------------------- 运动仿真回放
-/** URL 参数：?motion=<off|fight_policy|fight_ref|climb_policy|crab|policy_crab|squat_cycle|squat_down|squat_up|crawl|goose_walk|goose_inplace|parade_seq|salute|longjump_hi|1> &speed=0.5 &follow=0/1 &scene=single|matrix */
+/** URL 参数：?motion=<off|showcase|fight_policy|fight_ref|climb_policy|crab|policy_crab|squat_cycle|squat_down|squat_up|crawl|goose_walk|goose_inplace|parade_seq|salute|longjump_hi|1> &speed=0.5 &follow=0/1 &scene=single|matrix */
 async function applyMotionFromQuery() {
   const q = new URLSearchParams(location.search);
   const speed = q.get('speed');
@@ -775,7 +807,7 @@ function refreshSceneHud() {
     const tris = Math.round(n * 20.6);     // 每份约 20.6 万三角 → 单目万面/帧（96 份 ≈ 1978 万）
     note.innerHTML = sceneMode === 'matrix'
       ? `矩阵 = 把单人场景复制 <b>${GRID.rows} 行 × ${GRID.cols} 列 = ${n} 份</b>`
-        + '（间距 1.08 / 1.17 m），同一段动画同步播放；地形 / 阴影不复制。'
+        + `（横向 ${GRID.pitchX} / 纵向 ${GRID.pitchZ} m），同一段动画同步播放；地形 / 阴影不复制。`
         + `<br>实例化渲染：绘制批次仍是 30 出头（不是 32×${n}），代价是三角形 ×${n}`
         + `（约 ${tris} 万面/帧）—— 独立显卡流畅，一体机 / 集显建议切回单人。`
       : `单人 = 只有一个机器人。切到矩阵会把机器人复制 ${GRID.rows * GRID.cols} 份同步播放（默认）。`;
@@ -809,6 +841,32 @@ function paradeSequenceNote(motion, s) {
       + `大臂前摆 ${s.armFwdDeg}°；敬礼段：右腕右移 ${s.wristRightCm} cm、`
       + `滚 ${s.wristRollDeg}°（掌心 `
       + `(${(s.palmNormal || []).map((v) => v.toFixed(2)).join(', ')})，手背朝前的立掌）。` : '');
+}
+
+/**
+ * 五段连贯表演的说明文案（motion_showcase，web/tools/bake_showcase.py 生成）。
+ * 分段帧数直接读 meta.sequence.parts，重烘之后不用改文案。
+ */
+function showcaseSequenceNote(motion, s) {
+  const seq = motion.meta.sequence || {};
+  const parts = (seq.parts || [])
+    .filter((p) => p.action !== 'blend' && p.action !== 'hold')
+    .map((p) => `${p.label} ${p.frames} 帧`).join(' → ');
+  const nBlend = (seq.parts || []).filter((p) => p.action === 'blend').length;
+  return '连贯表演：把 <code>motion_*.bin</code> 里五段已烘焙的参考动作按顺序串成一条回放，'
+    + '<b>每段按首帧位姿刚体对齐到上一段末帧</b>（位移逐段累加，不倒着滑回原点），'
+    + `接缝用 ${nBlend} 段 smootherstep 过渡（只插值关节、基座沿用前段末帧，`
+    + '两端同为趴姿或同为站姿），末尾 25 帧立正定格。'
+    + '<br><b>起立段是 <code>prone_standup_traj.npz</code> 倒放</b>：仓库里没有'
+    + '「趴姿 → 站姿」的现成轨迹，逐帧 IK 的准静态入场轨迹倒放就是收腿 → 手撑 → 蹲 → 站；'
+    + '拼接由 <code>web/tools/bake_showcase.py</code> 完成。'
+    + (parts ? `<br>${parts} = <b>${s.frames} 帧</b> / ${s.durationS} s。` : '')
+    + (s ? `<br>累计 X 向推进 ${s.travelX} m，过渡段内部单帧最大跳变 `
+      + `${s.blendMaxJumpRad} rad，全程最大 ${s.maxJointJumpRad} rad（高跳起跳帧自带）；`
+      + `脚底最低 ${s.footMinZCm} cm 出现在趴姿段（手 mesh 是源轨迹已知遗留），`
+      + '站姿段在 ±0.5 cm 内。' : '')
+    + '<br>建议切「单人」并保留「视角跟随机器人」：矩阵 8×12 机位太远，'
+    + '且 4.19 m 位移会挤到相邻实例。';
 }
 
 /**
@@ -865,7 +923,7 @@ async function setMotion(name, { hideStairs = true } = {}) {
     return null;
   }
 
-  player.loop = player.meta.loop !== false;   // 单段蹲起播完冻结末帧
+  // 循环行为由 MotionPlayer 统一决定（默认所有回放自动循环），这里不再按 meta.loop 覆盖。
   player.speed = Number($('opt-motion-speed').value) || 1;
   player.restart();
 
@@ -897,6 +955,7 @@ async function setMotion(name, { hideStairs = true } = {}) {
     if (isParade && motion.meta.camera) applyView(motion.meta.camera);  // 敬礼用近景
     if (motion.kind === 'jump') applyView('jump');                      // 高跳：3/4 机位看弧线
     if (motion.kind === 'crawl') applyView('crawl');                    // 贴地爬行：低机位看撑地/后伸
+    if (motion.kind === 'showcase' && motion.meta.camera) applyView(motion.meta.camera);
   }
 
   syncShadowAutoUpdate();
@@ -911,17 +970,26 @@ async function setMotion(name, { hideStairs = true } = {}) {
       + '（残差步态 + 地形高度扫描，<b>没有脚本轨迹</b>）。机器人朝 +X，沿 +Y 侧向横移上楼。'
     : '参考动作：<code>crab_climb.py</code> 的四相位准静态控制器解出的关节轨迹'
       + '（闭式 IK + DLS 精修，<b>没有策略网络</b>）。机器人朝 +X，沿 +Y 侧向横移上楼。';
+  // meta.loop 只说明数据首尾是否同相位；网页端播放行为一律自动循环
   const squatHead = motion.meta.loop
-    ? '循环回放：下蹲 → 蹲姿保持 → 起立 → 站姿保持，首尾同姿态，无缝循环。'
-    : '单段回放：播完<b>冻结在末帧</b>（与真机 <code>freeze_at_end</code> 一致），不跳回起点。'
-      + '想重看请点「从头播放」。';
+    ? '自动循环：下蹲 → 蹲姿保持 → 起立 → 站姿保持，首尾同姿态，接缝无缝。'
+    : '自动循环：播完<b>回到起点继续</b>，首尾姿态不同，接缝处会跳回起始姿态'
+      + '（真机部署仍是 <code>freeze_at_end</code>，不受网页回放影响）。';
 
+  // 五段连贯表演：kind 不在下面那套单动作分支里，单独给一段说明。
+  if (motion.kind === 'showcase' && motion.meta.sequence) {
+    $('motion-note').innerHTML = showcaseSequenceNote(motion, s)
+      + '<br>播完<b>自动回到起点继续循环</b>（立正 → 站姿起点，位置会跳回原点）。';
+    toast(`已载入回放：${motion.label}`);
+    log(`· 回放数据 ${name}：${motion.nframes} 帧 / ${motion.duration.toFixed(1)} s`);
+    return motion;
+  }
   // 连贯序列（正步 + 敬礼）单独一段说明：它的 stats 同时含两套指标，
   // 落到下面 parade 分支会把正步 / 敬礼两段文案各印一遍。
   if (motion.kind === 'parade' && motion.meta.sequence) {
     $('motion-note').innerHTML = paradeSequenceNote(motion, s)
       + `<br>${motion.nframes} 帧 @ ${motion.fps} fps = ${motion.duration.toFixed(1)} s，`
-      + '播完<b>冻结在末帧立正</b>，想重看请点「从头播放」。';
+      + '播完<b>自动回到起点继续循环</b>（立正 → 正步起点，位置会跳回原点）。';
     toast(`已载入回放：${motion.label}`);
     log(`· 回放数据 ${name}：${motion.nframes} 帧 / ${motion.duration.toFixed(1)} s`);
     return motion;
@@ -964,8 +1032,8 @@ async function setMotion(name, { hideStairs = true } = {}) {
             + '重心投影落在前脚掌上，是行进中的动态平衡姿势。' : '')
           : '')
         + (motion.meta.loop
-          ? '<br>循环回放：首尾同相位，播完自动从起点继续。'
-          : '<br>单段回放：播完<b>冻结在末帧</b>，想重看请点「从头播放」。')
+          ? '<br>自动循环：首尾同相位，播完无缝回到起点继续。'
+          : '<br>自动循环：播完<b>回到起点继续</b>，首尾姿态不同，接缝会跳一下。')
       : motion.kind === 'crawl'
       ? '参考动作：<code>launch/prone_crawl.py</code> 逐帧 IK：站立 → 蹲下 → '
         + '<b>双手撑地</b> → 双脚向后伸 → 趴姿，再接 <b>4 个循环</b>的俯卧向前爬行；'
@@ -977,7 +1045,7 @@ async function setMotion(name, { hideStairs = true } = {}) {
           + '下蹲段已做腿部电机抖动平滑。'
           + `<br>已知视觉遗留：撑地瞬间手 mesh 最低 ${s.visualMinZCm} cm`
           + '（拳头陷入地面），源轨迹与 sim 端一致，碰撞代理是腕部球，不影响动作本身。' : '')
-        + '<br>单段回放：播完<b>冻结在趴姿</b>，想重看请点「从头播放」。'
+        + '<br>自动循环：播完<b>回到站姿起点继续</b>（趴姿 → 站姿，接缝会跳一下）。'
         + '<br>建议切「单人」场景观看（矩阵 8×12 的机位太远，看不清贴地细节）。'
       : motion.kind === 'squat'
       ? '参考动作：<code>logs/export/squat_{down,up}.npz</code> 的 29 关节极限蹲动作，'
@@ -997,7 +1065,7 @@ async function setMotion(name, { hideStairs = true } = {}) {
             + (s ? `<br>相对站立跳高 <b>${s.jumpHeightRelCm} cm</b>，`
               + `质心峰值 ${s.peakComZ} m；X 向推进 ${s.travelXm} m，`
               + `腾空 ${s.flightFrames} 帧（${s.flightS} s）。` : '')
-            + '<br>单段回放：播完<b>冻结在末帧站姿</b>，想重看请点「从头播放」。'
+            + '<br>自动循环：播完<b>回到起点继续</b>（落点 → 起跳点，接缝会跳一下）。'
           : motion.kind === 'climb'
           ? '策略仿真：本机跑 MuJoCo + <code>normal_depth.onnx</code> 深度视觉闭环录制'
             + '（躯干俯视深度相机；地形 = <code>universal_test</code> 紧凑障碍）。'
@@ -1135,8 +1203,8 @@ function refreshHudMode() {
   const mode = xr ? xr.active : null;
   if (mode === 'ar') el.textContent = '半透明 VR（透视）';
   else if (mode === 'vr') el.textContent = 'VR 沉浸观看';
-  else if (motion) el.textContent = (motion.kind === 'squat' || motion.kind === 'crawl')
-    ? '参考动作回放' : '运动仿真回放';
+  else if (motion) el.textContent = (motion.kind === 'squat' || motion.kind === 'crawl'
+    || motion.kind === 'showcase') ? '参考动作回放' : '运动仿真回放';
   else if (simulating) el.textContent = '物理运行（无控制器）';
   else el.textContent = '静止站立';
 }
@@ -1168,7 +1236,7 @@ function setupUI() {
   });
   $('btn-motion-pause').addEventListener('click', () => {
     if (!motion) { toast('先在「回放」里选一段运动数据'); return; }
-    // 单段蹲起播完会冻结末帧；此时「继续」等价于从头播放，否则点了也不动。
+    // 默认自动循环不会冻结；?once=1 的旧模式下播完冻结末帧，此时「继续」等价于从头播放。
     const frozen = !motion.loop && motion.paused
       && motion.time >= motion.duration - 1e-6;
     if (frozen) {
@@ -1364,11 +1432,11 @@ function frame(time) {
   if (motion) {
     // 运动仿真回放：按时间插值写回 qpos → 刷新几何位姿 → 同步 three.js
     motion.advance(dt);
-    if (motion.paused !== motionPausedUi) {       // 单段冻结末帧时自动改按钮文字
+    if (motion.paused !== motionPausedUi) {       // ?once=1 冻结末帧时自动改按钮文字
       motionPausedUi = motion.paused;
       setText($('btn-motion-pause'), motionPausedUi ? '继续' : '暂停');
     }
-    // 只有「回放时刻真的变了」才重算：暂停 / 播完冻结时整条
+    // 只有「回放时刻真的变了」才重算：暂停 / ?once=1 播完冻结时整条
     // qpos → mj_kinematics → 矩阵同步 的链子直接跳过。
     // 注意用 lastWrittenTime 比较，不能用 advance() 前后 time 差 ——
     // 自检里有 m.paused=true; m.seek(2.20) 这种「暂停下外部改 time」的用法。

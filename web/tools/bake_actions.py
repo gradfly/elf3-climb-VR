@@ -2,7 +2,7 @@
 
 输入是 ``launch/goose_step.py`` / ``launch/salute.py`` 产出的 38 维 qpos npz：
 
-    data/mujoco_simulation/goose_step_traj.npz          前进正步（播完冻结）
+    data/mujoco_simulation/goose_step_traj.npz          前进正步（首尾不同相位）
     data/mujoco_simulation/goose_step_inplace_traj.npz  原地正步（无缝循环）
     data/mujoco_simulation/salute_traj.npz              敬礼（无缝循环）
     data/mujoco_simulation/parade_sequence_traj.npz     正步 + 敬礼 连贯序列
@@ -14,7 +14,7 @@
     assets/motion_goose_walk.bin/.json
     assets/motion_goose_inplace.bin/.json
     assets/motion_salute.bin/.json
-    assets/motion_parade_seq.bin/.json   （连贯序列：播完冻结在立正）
+    assets/motion_parade_seq.bin/.json   （连贯序列：末段立正；网页端自动循环）
 
 与 bake_squat.py 一样是**纯运动学回放**：网页端只做 mj_kinematics + 插值，
 不跑 mj_step、没有 onnxruntime，所以不会摔倒。
@@ -57,7 +57,8 @@ ACTIONS = [
     ("salute_traj.npz", "salute", "参考动作 · 敬礼（右手军礼）",
      True, False, "parade"),
     # 正步 + 敬礼 的连贯序列（scripts/build_parade_sequence.py 拼出）：
-    # 播完停在立正，所以不循环；stats 由 meta.parts_meta 里两段原始 meta 合并。
+    # 末段停在立正，首尾不同相位；网页端仍会自动循环回起点。
+    # stats 由 meta.parts_meta 里两段原始 meta 合并。
     ("parade_sequence_traj.npz", "parade_seq", "参考动作 · 正步 + 敬礼（连贯）",
      False, True, "parade"),
 ]
@@ -256,7 +257,7 @@ def main() -> int:
                   f"首尾差 {seam:.2e}")
         else:
             print(f"  [{'OK' if ok else 'FAIL'}] {j['name']}: {len(frames)} 帧 × "
-                  f"{meta['nq']} = {nbytes/1024:.1f} KB, loop=False（播完冻结）")
+                  f"{meta['nq']} = {nbytes/1024:.1f} KB, loop=False（首尾不同相位；网页端自动循环）")
         ok_all = ok_all and ok
 
     print(f"\n耗时 {time.time()-t0:.1f} s")

@@ -408,29 +408,44 @@ try {
     squat.mode.includes('参考动作') && squat.hud.includes('参考动作'),
     `${squat.mode} · ${squat.hud}`);
 
-  const frozen = await evalJs(ws, `(async()=>{const $=id=>document.getElementById(id);
+  const looped = await evalJs(ws, `(async()=>{const $=id=>document.getElementById(id);
     const r = await __elf.setMotion('squat_down');
     const m = __elf.motion;
     m.time = m.duration - 0.01;
     await new Promise(x=>setTimeout(x,200));
     const out = { loaded:!!r, loop:m.loop, paused:m.paused,
       time:+m.time.toFixed(3), duration:+m.duration.toFixed(3), progress:+m.progress.toFixed(3),
-      z:+__elf.data.qpos[2].toFixed(3), zEnd:m.frames[(m.nframes-1)*m.nq+2],
+      z:+__elf.data.qpos[2].toFixed(3), zStart:m.frames[2],
       btn:$('btn-motion-pause').textContent.trim() };
     $('btn-motion-restart').click();
     out.afterRestart = { paused:m.paused, time:+m.time.toFixed(3), btn:$('btn-motion-pause').textContent.trim() };
     __elf.setMotion('off');
     return out;})()`);
-  check('单段下蹲播完冻结在末帧（loop=false，progress=1）',
-    frozen.loaded && frozen.loop === false && frozen.paused === true
-      && Math.abs(frozen.time - frozen.duration) < 1e-6 && frozen.progress === 1,
-    `t=${frozen.time}/${frozen.duration} s · progress=${frozen.progress}`);
-  check('冻结时姿态是蹲姿、按钮变「继续」',
-    Math.abs(frozen.z - frozen.zEnd) < 0.01 && frozen.btn === '继续',
-    `z=${frozen.z} m（末帧 ${(+frozen.zEnd).toFixed(3)}）· ${frozen.btn}`);
-  check('点「从头播放」后解除冻结',
-    frozen.afterRestart.paused === false && frozen.afterRestart.time === 0
-      && frozen.afterRestart.btn === '暂停', JSON.stringify(frozen.afterRestart));
+  check('单段下蹲播完自动回卷循环（loop=true，不冻结在末帧）',
+    looped.loaded && looped.loop === true && looped.paused === false
+      && looped.time < looped.duration * 0.5 && looped.progress < 0.5,
+    `t=${looped.time}/${looped.duration} s · progress=${looped.progress}`);
+  check('回卷后姿态回到站姿起点、按钮仍是「暂停」',
+    Math.abs(looped.z - looped.zStart) < 0.15 && looped.btn === '暂停',
+    `z=${looped.z} m（首帧 ${(+looped.zStart).toFixed(3)}）· ${looped.btn}`);
+  check('点「从头播放」后从头开始且继续播放',
+    looped.afterRestart.paused === false && looped.afterRestart.time < 0.1
+      && looped.afterRestart.btn === '暂停', JSON.stringify(looped.afterRestart));
+
+  // 5.7b 所有下拉回放一律自动循环（不能有任何一段播一次就停）
+  const allLoop = await evalJs(ws, `(async()=>{const $=id=>document.getElementById(id);
+    const names=[...$('opt-motion').options].map(o=>o.value).filter(v=>v!=='off');
+    const bad=[];
+    for (const n of names){
+      await __elf.setMotion(n);
+      const m=__elf.motion;
+      if (!m || m.loop !== true || m.paused) bad.push(n+':'+(m?m.loop:'load-failed'));
+    }
+    __elf.setMotion('off');
+    return { names, bad };})()`);
+  check('下拉里所有回放都自动循环（无「播完即停」的段）',
+    allLoop.names.length >= 5 && allLoop.bad.length === 0,
+    `${allLoop.names.length} 段｜异常 ${JSON.stringify(allLoop.bad)}`);
 
   // 5.6 贴地爬行：动作 1（站立→蹲下→撑地→后伸→趴姿）+ 动作 2（爬行）合并序列
   const crawlSeq = await evalJs(ws, `(async()=>{
@@ -455,9 +470,9 @@ try {
     crawlSeq.loaded && crawlSeq.opts.includes('crawl')
       && crawlSeq.kind === 'crawl' && crawlSeq.nq === 36,
     `opts 含 crawl=${crawlSeq.opts?.includes('crawl')}｜kind=${crawlSeq.kind}`);
-  check('合并序列 649 帧、播完冻结（不跳回站立）',
-    crawlSeq.nframes === 649 && crawlSeq.loop === false && crawlSeq.freeze === true,
-    `${crawlSeq.nframes} 帧｜loop=${crawlSeq.loop}`);
+  check('合并序列 649 帧、运行时自动循环（meta.freezeAtEnd 仅为数据标记）',
+    crawlSeq.nframes === 649 && crawlSeq.loop === true && crawlSeq.freeze === true,
+    `${crawlSeq.nframes} 帧｜runtime loop=${crawlSeq.loop}｜freezeAtEnd=${crawlSeq.freeze}`);
   check('序列真的从站姿走到趴姿（z 1.03 → 0.10）',
     Math.abs(crawlSeq.z0 - 1.034) < 0.01 && crawlSeq.zEnd < 0.15,
     `z0=${crawlSeq.z0} zEnd=${crawlSeq.zEnd} zPlant=${crawlSeq.zPlant}`);
@@ -514,7 +529,7 @@ try {
     paradeSeq.note.includes('连贯动作') && paradeSeq.note.includes('build_parade_sequence'),
     (paradeSeq.note || '').slice(0, 46) + '…');
 
-  const paradeFrozen = await evalJs(ws, `(async()=>{const $=id=>document.getElementById(id);
+  const paradeLoop = await evalJs(ws, `(async()=>{const $=id=>document.getElementById(id);
     await __elf.setMotion('parade_seq');
     const m=__elf.motion;
     m.time = m.duration - 0.01;
@@ -524,11 +539,47 @@ try {
       x:+__elf.data.qpos[0].toFixed(3) };
     __elf.setMotion('off');
     return out;})()`);
-  check('连贯序列播完冻结在末帧立正（loop=false，按钮变「继续」）',
-    paradeFrozen.loop === false && paradeFrozen.paused === true
-      && Math.abs(paradeFrozen.time - paradeFrozen.duration) < 1e-6
-      && paradeFrozen.btn === '继续' && Math.abs(paradeFrozen.x - 3.152) < 1e-3,
-    `t=${paradeFrozen.time}/${paradeFrozen.duration} s · x=${paradeFrozen.x} m · ${paradeFrozen.btn}`);
+  check('连贯序列播完自动回到起点循环（loop=true，不冻结在立正）',
+    paradeLoop.loop === true && paradeLoop.paused === false
+      && paradeLoop.time < 1.0 && paradeLoop.btn === '暂停'
+      && Math.abs(paradeLoop.x) < 0.5,
+    `t=${paradeLoop.time}/${paradeLoop.duration} s · x=${paradeLoop.x} m · ${paradeLoop.btn}`);
+
+  // 5.9 五段连贯表演（web/tools/bake_showcase.py 拼出，下拉第一项）
+  const showcase = await evalJs(ws, `(async()=>{const $=id=>document.getElementById(id);
+    const opts=[...$('opt-motion').options].map(o=>o.value);
+    const r=await __elf.setMotion('showcase');
+    if(!r) return {loaded:false, opts};
+    const m=__elf.motion, seq=m.meta.sequence||{}, s=m.meta.stats||{};
+    const P=a=>(seq.parts||[]).find(p=>p.action===a)||{};
+    const zAt=i=>+m.frames[i*m.nq+2].toFixed(3);
+    const xAt=i=>+m.frames[i*m.nq].toFixed(3);
+    const out={loaded:true, opts, firstMotion:opts[1], nframes:m.nframes, nq:m.nq,
+      kind:m.kind, loop:m.loop, camera:m.meta.camera,
+      parts:(seq.parts||[]).filter(p=>p.action!=='blend'&&p.action!=='hold').map(p=>p.action),
+      z0:zAt(0), zCrawlEnd:zAt(P('crawl').end_frame), zStandEnd:zAt(P('standup').end_frame),
+      zEnd:zAt(m.nframes-1), x0:xAt(0), xEnd:xAt(m.nframes-1),
+      travelX:s.travelX, blendJump:s.blendMaxJumpRad,
+      note:$('motion-note').textContent.slice(0,40), hud:$('hud-motion').textContent.trim()};
+    __elf.setMotion('off');
+    return out;})()`);
+  check('五段连贯表演是回放列表第一项、加载成功（kind=showcase，1909 帧）',
+    showcase.loaded && showcase.firstMotion === 'showcase'
+      && showcase.kind === 'showcase' && showcase.nframes === 1909
+      && showcase.nq === 36 && showcase.loop === true,
+    `opts[1]=${showcase.firstMotion}｜${showcase.nframes} 帧｜${showcase.hud}`);
+  check('五段顺序正确：爬行 → 起立 → 高跳 → 正步 → 敬礼',
+    JSON.stringify(showcase.parts) === JSON.stringify(['crawl','standup','longjump','goose','salute']),
+    (showcase.parts||[]).join(' → '));
+  check('起立段把机器人从趴姿撑回站姿，位移逐段累加且过渡平滑',
+    showcase.z0 > 1.0 && showcase.zCrawlEnd < 0.15 && showcase.zStandEnd > 1.0
+      && showcase.zEnd > 1.0 && Math.abs(showcase.travelX - 4.1865) < 0.02
+      && showcase.blendJump < 0.05,
+    `z ${showcase.z0} → ${showcase.zCrawlEnd} → ${showcase.zStandEnd} → ${showcase.zEnd} m`
+      + `｜Δx=${showcase.travelX} m｜过渡跳变=${showcase.blendJump} rad`);
+  check('连贯表演走专属说明文案、HUD 标「参考动作」',
+    (showcase.note||'').includes('连贯表演') && (showcase.hud||'').includes('参考动作'),
+    `${showcase.note}…｜${showcase.hud}`);
 
   // 6. 渲染循环确实在出帧
   const frames = await evalJs(ws, `(async()=>{const r=__elf.renderer;const a=r.info.render.frame;
@@ -675,7 +726,7 @@ try {
     await new Promise(r=>setTimeout(r,220));
     out.radioBack=__elf.sceneMode;
 
-    // 回放下拉 11 项：短画布撑高 + 顶边锚定，选完再缩回。
+    // 回放下拉 12 项（含置顶的连贯表演）：短画布撑高 + 顶边锚定，选完再缩回。
     // 先把 DOM 值改成 fight_policy 但**不派发 change**（避免触发 .bin 异步加载：
     // 7.6 时场景仍是 matrix 96 份实例，软渲染下主线程极慢，加载会拖几分钟），
     // 再选 option:off —— 既验证「选项写回 DOM + 派发 change」，又不会拉起下载。
@@ -686,6 +737,7 @@ try {
     p.tap('select:opt-motion');
     out.overlayOpen = p.state().overlay;
     out.overlayOpts = p.widgets().filter(w=>w.kind==='option').length;
+    out.domOpts = [...$('opt-motion').options].length;
     const g=p.state(), q=quad();
     out.grown={ h:g.canvas.h, baseH:g.baseH, dy:q.position.y, scaleY:q.scale.y };
     // 纹理随画布尺寸重建：texStorage2D 不可变存储锁死首帧尺寸，画布从 290 撑到 782
@@ -725,11 +777,13 @@ try {
   check('面板单选 → 场景模式切换（含 2D 高亮）',
     xpTap.radio.mode === 'single' && xpTap.radio.on === 1 && xpTap.radioBack === 'matrix',
     JSON.stringify(xpTap.radio));
-  check('面板下拉 → 覆盖层列出 11 段回放并可选中（写回 DOM + 派发 change）',
-    xpTap.overlayOpen === 'opt-motion' && xpTap.overlayOpts === 11
+  check('面板下拉 → 覆盖层列出全部回放并可选中（写回 DOM + 派发 change）',
+    xpTap.overlayOpen === 'opt-motion' && xpTap.overlayOpts === xpTap.domOpts
+      && xpTap.overlayOpts >= 12
       && xpTap.beforeSel === 'fight_policy' && xpTap.select.value === 'off'
       && xpTap.select.overlayClosed === null,
-    `覆盖层=${xpTap.overlayOpen} 选项=${xpTap.overlayOpts} ${xpTap.beforeSel} → ${xpTap.select.value}`);
+    `覆盖层=${xpTap.overlayOpen} 选项=${xpTap.overlayOpts}/${xpTap.domOpts} `
+      + `${xpTap.beforeSel} → ${xpTap.select.value}`);
   check('覆盖层撑高画布且顶边锚定，关闭后自动缩回宽扁条',
     xpTap.grown.h >= 782 && xpTap.grown.baseH > 200 && xpTap.grown.baseH < 420
       && xpTap.grown.dy < 0

@@ -12,8 +12,10 @@
  * 之间做最短路径插值（直接对四元数做线性插值会让旋转矩阵出现缩放，MuJoCo 的
  * mj_forward 不会帮你归一化，所以每次都要归一化）。`?interp=linear` 可退回旧的线性插值。
  *
- * meta.loop === false 时播完不会跳回第一帧，而是冻结在末帧 —— 单段「下蹲 / 起立」
- * 单段参考动作（下蹲 / 起立）用这个语义（和真机部署的 freeze_at_end 一致）；循环版不设该字段。
+ * 播放行为：**所有回放默认自动循环**，播完回到第一帧继续，不再播一次就停。
+ * meta.loop 退化为「数据首尾是否同相位」的标记：false 的段（单段下蹲 / 起立 /
+ * 爬行 / 正步敬礼 …）回卷时姿态会跳回起点，true / 未设的段接缝平滑。
+ * 调试时加 `?once=1` 可临时恢复旧的「meta.loop=false 播完冻结末帧」语义。
  */
 
 /**
@@ -26,19 +28,29 @@ const INTERP_MODE = (() => {
   } catch { return 'cr'; }
 })();
 
+/**
+ * 循环模式：默认 always —— 每段回放都自动循环（含 VR / 矩阵场景）。
+ * `?once=1` 仅供调试 / A-B 对照，恢复按 meta.loop 决定冻结的旧行为；正常访问永远走 always。
+ */
+const LOOP_MODE = (() => {
+  try {
+    return new URLSearchParams(location.search).get('once') === '1' ? 'meta' : 'always';
+  } catch { return 'always'; }
+})();
+
 /** 进程内已解码的回放数据：key = `${assetsBase}|${name}` */
 const MOTION_CACHE = new Map();   // key -> { meta, frames, version }
 /** 同名的 in-flight 请求：下拉连点 / 预取与点选撞车时只发一次 */
 const MOTION_PENDING = new Map(); // key -> Promise<MotionPlayer>
 
 /**
- * 预取顺序：默认片打头（点一下就能看），1.76 MB 的 fight_ref 压轴，
- * 免得大文件把小文件挤在后面。
+ * 预取顺序：下拉置顶的「连贯表演」打头（38 s / 269 KB，点一下就能看），
+ * 1.76 MB 的 fight_ref 压轴，免得大文件把小文件挤在后面。
  */
 export const MOTION_PREFETCH = [
-  'fight_policy', 'crawl', 'parade_seq', 'climb_policy', 'crab', 'squat_cycle',
-  'policy_crab', 'goose_walk', 'longjump_hi', 'squat_down', 'squat_up',
-  'goose_inplace', 'salute', 'fight_ref',
+  'showcase', 'fight_policy', 'crawl', 'parade_seq', 'climb_policy', 'crab',
+  'squat_cycle', 'policy_crab', 'goose_walk', 'longjump_hi', 'squat_down',
+  'squat_up', 'goose_inplace', 'salute', 'fight_ref',
 ];
 
 export class MotionPlayer {
@@ -58,7 +70,8 @@ export class MotionPlayer {
 
     this.time = 0;          // 当前播放时间（秒）
     this.speed = 1;
-    this.loop = meta.loop !== false;   // 单段蹲起：播完冻结在末帧
+    // 默认一律自动循环；meta.loop 只说明数据首尾是否同相位（决定循环接缝有没有跳变）
+    this.loop = LOOP_MODE === 'always' ? true : meta.loop !== false;
     this.paused = false;
     this.interp = INTERP_MODE;         // 'cr' | 'linear'
 
@@ -146,7 +159,7 @@ export class MotionPlayer {
     return MOTION_CACHE.size;
   }
 
-  /** 播放进度 0..1（冻结末帧的回放停在 1，不能取模回 0） */
+  /** 播放进度 0..1（?once=1 冻结末帧的回放停在 1，不能取模回 0） */
   get progress() {
     if (this.duration <= 0) return 0;
     const t = this.loop ? this.time % this.duration
@@ -193,8 +206,9 @@ export class MotionPlayer {
    * 两个必须的护栏：
    *   1) a == 0 时逐位拷贝关键帧 —— 自检里有 `|x-3.152|<1e-3`、`|z-zEnd|<0.01` 这类
    *      端点断言，必须精确命中；
-   *   2) 每个通道把结果钳在本段两端点之间 —— 循环接缝处（有几段数据标了 loop 但首尾
-   *      差 2~10 m）不钳制会把「瞬移」摊成 5~6 帧每帧 10 cm 的滑行，比线性更糟。
+   *   2) 每个通道把结果钳在本段两端点之间 —— 循环接缝处（现在**所有**回放都会回卷，
+   *      单段首尾差 2~10 m、甚至站姿↔趴姿）不钳制会把「瞬移」摊成 5~6 帧每帧
+   *      10 cm 的滑行，比线性更糟。
    *      实测只有 0.4%~6% 的采样点会被钳到，99% 以上仍是 C1 连续。
    *
    * @returns {Float64Array} out
@@ -347,7 +361,7 @@ export class MotionPlayer {
     // 脚本动作（正步）四类数据都是本机烘焙好的轨迹，只有 onnx 闭环录制的才叫策略仿真。
     const kindText = (this.kind === 'ref' || this.kind === 'squat'
       || this.kind === 'crab' || this.kind === 'parade' || this.kind === 'jump'
-      || this.kind === 'crawl') ? '参考动作' : '策略仿真';
+      || this.kind === 'crawl' || this.kind === 'showcase') ? '参考动作' : '策略仿真';
     return `${this.label} · ${kindText}`
       + ` · ${this.time.toFixed(1)}/${this.duration.toFixed(1)} s`;
   }

@@ -830,7 +830,7 @@ export class XRPanel {
     const W = UI.pxW;
     const baseH = this._canvasH;
     const n = this._overlay ? this._overlay.items.length : 0;
-    // 下拉覆盖层打开时临时撑高画布，容纳 11 项回放列表；关闭后自动缩回宽扁条。
+    // 下拉覆盖层打开时临时撑高画布，容纳 12 项回放列表；关闭后自动缩回宽扁条。
     const H = n
       ? Math.max(baseH, UI.titleH + 34 + n * UI.rowH + (n - 1) * 8 + 30)
       : baseH;

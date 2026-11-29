@@ -267,7 +267,7 @@ def main() -> int:
           and np.allclose(arr, frames, atol=2e-6)
           and np.array_equal(got["jointNames"], joint_names))
     print(f"  [{'OK' if ok else 'FAIL'}] {n} 帧 × {got['nq']} = "
-          f"{nbytes/1024:.1f} KB，loop=False（播完冻结），"
+          f"{nbytes/1024:.1f} KB，loop=False（首尾不同相位；网页端自动循环），"
           f"bin 与源 npz 逐元素一致")
     print(f"\n耗时 {time.time()-t0:.1f} s")
     print(f"浏览器打开：http://localhost:8080/?motion={name}&scene=single")

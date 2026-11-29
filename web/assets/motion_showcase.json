@@ -1,0 +1,192 @@
+{
+  "fps": 50.0,
+  "dt": 0.02,
+  "model": "elf3.xml",
+  "scene": "平地（回放时自动隐藏两套台阶）",
+  "policy": null,
+  "camera": "showcase",
+  "jointNames": [
+    "waist_y_joint",
+    "waist_x_joint",
+    "waist_z_joint",
+    "l_hip_y_joint",
+    "l_hip_x_joint",
+    "l_hip_z_joint",
+    "l_knee_y_joint",
+    "l_ankle_y_joint",
+    "l_ankle_x_joint",
+    "r_hip_y_joint",
+    "r_hip_x_joint",
+    "r_hip_z_joint",
+    "r_knee_y_joint",
+    "r_ankle_y_joint",
+    "r_ankle_x_joint",
+    "l_shoulder_y_joint",
+    "l_shoulder_x_joint",
+    "l_shoulder_z_joint",
+    "l_elbow_y_joint",
+    "l_wrist_x_joint",
+    "l_wrist_y_joint",
+    "l_wrist_z_joint",
+    "r_shoulder_y_joint",
+    "r_shoulder_x_joint",
+    "r_shoulder_z_joint",
+    "r_elbow_y_joint",
+    "r_wrist_x_joint",
+    "r_wrist_y_joint",
+    "r_wrist_z_joint"
+  ],
+  "kind": "showcase",
+  "name": "showcase",
+  "label": "参考动作 · 连贯表演（爬行 → 起立 → 高跳 → 正步 → 敬礼）",
+  "loop": false,
+  "freezeAtEnd": true,
+  "action": "showcase_sequence",
+  "source": "web/tools/bake_showcase.py 把已有 motion_*.bin 五段按刚体位姿对齐后串联；起立段来自 prone_standup_traj.npz 倒放；纯运动学装配（无策略网络、不跑 mj_step）",
+  "refNpz": "sim/vendor/bxi_controller_ros2/src/bxi_example_py_elf3/data/mujoco_simulation/prone_standup_traj.npz",
+  "stats": {
+    "frames": 1909,
+    "durationS": 38.18,
+    "fps": 50.0,
+    "footMinZCm": -9.08,
+    "footMaxZCm": 29.26,
+    "maxJointJumpRad": 0.5495,
+    "blendMaxJumpRad": 0.0345,
+    "seamMaxDiffRad": 0.92,
+    "travelX": 4.1865,
+    "maxBackStepMm": 27.828,
+    "crawlFrames": 649,
+    "standupFrames": 249,
+    "longjumpFrames": 311,
+    "gooseFrames": 340,
+    "saluteFrames": 225,
+    "blendFrames": 110,
+    "holdFrames": 25
+  },
+  "sequence": {
+    "parts": [
+      {
+        "action": "crawl",
+        "label": "蹲下爬行",
+        "frames": 649,
+        "start_frame": 0,
+        "end_frame": 648,
+        "duration_s": 12.98,
+        "contact": "prone"
+      },
+      {
+        "action": "blend",
+        "label": "蹲下爬行 → 起立（趴姿 → 站姿） 过渡",
+        "frames": 20,
+        "start_frame": 649,
+        "end_frame": 668,
+        "duration_s": 0.4,
+        "contact": "prone"
+      },
+      {
+        "action": "standup",
+        "label": "起立（趴姿 → 站姿）",
+        "frames": 249,
+        "start_frame": 669,
+        "end_frame": 917,
+        "duration_s": 4.98,
+        "contact": "mixed"
+      },
+      {
+        "action": "blend",
+        "label": "起立（趴姿 → 站姿） → 高跳 过渡",
+        "frames": 30,
+        "start_frame": 918,
+        "end_frame": 947,
+        "duration_s": 0.6,
+        "contact": "ground"
+      },
+      {
+        "action": "longjump",
+        "label": "高跳",
+        "frames": 311,
+        "start_frame": 948,
+        "end_frame": 1258,
+        "duration_s": 6.22,
+        "contact": "air"
+      },
+      {
+        "action": "blend",
+        "label": "高跳 → 走正步 过渡",
+        "frames": 10,
+        "start_frame": 1259,
+        "end_frame": 1268,
+        "duration_s": 0.2,
+        "contact": "ground"
+      },
+      {
+        "action": "goose",
+        "label": "走正步",
+        "frames": 340,
+        "start_frame": 1269,
+        "end_frame": 1608,
+        "duration_s": 6.8,
+        "contact": "ground"
+      },
+      {
+        "action": "blend",
+        "label": "走正步 → 敬礼 过渡",
+        "frames": 50,
+        "start_frame": 1609,
+        "end_frame": 1658,
+        "duration_s": 1.0,
+        "contact": "ground"
+      },
+      {
+        "action": "salute",
+        "label": "敬礼",
+        "frames": 225,
+        "start_frame": 1659,
+        "end_frame": 1883,
+        "duration_s": 4.5,
+        "contact": "ground"
+      },
+      {
+        "action": "hold",
+        "label": "立正定格",
+        "frames": 25,
+        "start_frame": 1884,
+        "end_frame": 1908,
+        "duration_s": 0.5,
+        "contact": "ground"
+      }
+    ],
+    "seams": {
+      "crawl_to_standup": 0.126238,
+      "standup_to_longjump": 0.340823,
+      "longjump_to_goose": 0.006356,
+      "goose_to_salute": 0.92
+    },
+    "blend_frames": {
+      "crawl": 20,
+      "standup": 30,
+      "jump": 10,
+      "goose": 50
+    },
+    "hold_frames": 25,
+    "actions": [
+      "crawl",
+      "standup",
+      "longjump",
+      "goose",
+      "salute"
+    ],
+    "total_travel_x_m": 4.1865,
+    "source_npz": [
+      "sim/vendor/bxi_controller_ros2/src/bxi_example_py_elf3/data/mujoco_simulation/prone_standup_traj.npz"
+    ],
+    "note": "每段按首帧位姿刚体对齐到上一段末帧（位置随朝向旋转，位移逐段累加）；过渡段只插值关节、基座沿用前段末帧，两端同为趴姿或同为站姿。起立段由 prone_standup_traj.npz 倒放得到。"
+  },
+  "bin": "motion_showcase.bin",
+  "generated": "2026-11-28T11:26:25",
+  "version": "2026-11-28T11:26:25-1909",
+  "nframes": 1909,
+  "nq": 36,
+  "duration": 38.18,
+  "qposFormat": "float32-le, row-major, (nframes, nq)"
+}

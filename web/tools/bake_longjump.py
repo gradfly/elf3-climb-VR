@@ -177,7 +177,7 @@ def main() -> int:
         return 1
     print(f"\n耗时 {time.time()-t0:.1f} s")
     print("浏览器打开：http://localhost:8080/?motion=longjump_hi")
-    print("（播完冻结在末帧站姿，想重看点「从头播放」）")
+    print("（网页端自动循环，落点回卷到起跳点会跳一下）")
     return 0
 
 

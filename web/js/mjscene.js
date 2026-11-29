@@ -476,10 +476,13 @@ export class MjScene {
    * @param {object} [o]
    * @param {number} [o.rows]   行数（前后方向）    默认 8
    * @param {number} [o.cols]   列数（左右方向）    默认 12
-   * @param {number} [o.pitchX] 列间距（米）        默认 1.08
-   * @param {number} [o.pitchZ] 行间距（米）        默认 1.17
+   * @param {number} [o.pitchX] 列间距／横向（米，MuJoCo y） 默认 1.2
+   * @param {number} [o.pitchZ] 行间距／纵向（米，MuJoCo x） 默认 1.6
+   *
+   * 页面入口固定从 main.js 的 GRID 常量传参（见 setSceneMode），这里的默认值只是
+   * 不传参直接调用时的兜底，改间距请两处一起改。
    */
-  enableRobotGrid({ rows = 8, cols = 12, pitchX = 1.08, pitchZ = 1.17 } = {}) {
+  enableRobotGrid({ rows = 8, cols = 12, pitchX = 1.2, pitchZ = 1.6 } = {}) {
     this.disableRobotGrid();
     const THREE = this.THREE;
     const count = rows * cols;

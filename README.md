@@ -76,8 +76,10 @@ run_sim.bat onnx stairs
 - 运行：`start.bat`（本地静态服务器 + 浏览器）或 `start_vr_motion.bat`（VR 运动模式）。
 - 在「显示 → 楼梯 / 障碍」里查看 universal_test 紧凑地形；
   「运动仿真」可选「打拳」(`motion_fight_*`)、「爬楼梯」(`motion_climb_policy`)
-  或「螃蟹步横移上楼」(`motion_crab`) 回放。
-- 自检验证：`node tools/verify.mjs http://localhost:8080/`（125 项）。
+  或「螃蟹步横移上楼」(`motion_crab`) 回放；**回放列表第一项**是五段连贯表演
+  (`?motion=showcase`：贴地爬行 → 起立 → 高跳 → 走正步 → 敬礼，1909 帧 / 38.2 s，
+  `web/tools/bake_showcase.py` 拼接，详见 `web/README.md`)。
+- 自检验证：`node tools/verify.mjs http://localhost:8080/`（130 项，含五段连贯表演专项）。
 - 头显里的设置面板：WebXR 不合成 DOM，`js/xrpanel.js` 把 `#panel` 的控件投影成一块
   CanvasTexture 平面（扳机点击、摇杆按下收起/展开）。头显面板按 `LAYOUT` 白名单只保留
   最小两栏集合（场景：单选 / 回放 / 从头播放·继续；视角：6 个视角键 / 视角跟随机器人），
