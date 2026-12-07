@@ -67,7 +67,24 @@ if [ -z "$TORCH_CU" ]; then
     if   [ "$MAJ" -ge 13 ]; then TORCH_CU="cu130"
     elif [ "$MAJ" -eq 12 ] && [ "$MIN" -ge 8 ]; then TORCH_CU="cu128"
     elif [ "$MAJ" -eq 12 ] && [ "$MIN" -ge 6 ]; then TORCH_CU="cu126"
-    else TORCH_CU="cu124"; fi
+    else
+      # 2026-12-07 修：cu124 索引 torch 停更在 2.6.0，而 mjlab(main) 要求
+      # torch>=2.7、tensordict(0.14) 需要 torch>=2.9 的 is_structseq_instance——
+      # cu124 只能装出必然 ImportError 的组合（rsl_rl→tensordict 导入即崩）。
+      # 2026-12 索引实测：cu126=2.14.1 / cu128=2.11.0 / cu130=2.14.1。
+      cat <<EOS
+
+[ERR] 驱动 CUDA 仅 $DRV_CUDA（< 12.6），无法给 mjlab 提供可用 torch：
+      mjlab(main) 要求 torch>=2.7，tensordict 0.14 需要 torch>=2.9，
+      而 cu124 索引 torch 停更在 2.6.0。
+      二选一：
+        1) 升级 NVIDIA 驱动到 CUDA >= 12.6（如 ubuntu：sudo apt install
+           nvidia-driver-570-open 或从 NVIDIA 官网装 570+ 系列），重跑本脚本；
+        2) 在驱动 >= 12.6 的机器上跑训练。
+
+EOS
+      exit 1
+    fi
     echo "    驱动 CUDA $DRV_CUDA  ->  选用 torch-$TORCH_CU"
   fi
 else
@@ -162,6 +179,14 @@ print("EGL 离屏渲染 OK，帧尺寸", r.render().shape)
 # 再验 CUDA（torch 构建与驱动不匹配时这里失败）
 import torch
 print("torch", torch.__version__, "| torch.version.cuda", torch.version.cuda)
+# torch>=2.9 是 tensordict(0.14) 的硬要求（is_structseq_instance 在 2.9 才加入），
+# torch 2.6~2.8 装出来 mjlab.tasks import 时才崩，这里提前拦：
+_tk = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
+assert _tk >= (2, 9), (
+    f"torch {torch.__version__} < 2.9：rsl_rl→tensordict 导入会报 "
+    "'cannot import name is_structseq_instance'。"
+    "重装：uv pip install --index-url https://download.pytorch.org/whl/cu126 "
+    "--force-reinstall torch（驱动 CUDA>=12.6）")
 assert torch.cuda.is_available(), (
     "CUDA 不可用：当前 torch 是 %s；若驱动较旧，请装匹配的 cuXXX 版本"
     "（例如驱动 CUDA 12.4 时用 cu124），或升级 NVIDIA 驱动后重装。"
