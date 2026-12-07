@@ -117,7 +117,49 @@ task_of() {
   esac
 }
 
+check_torch() {
+  # 前置检查（2026-12-07 加）：torch 版本 + tensordict 导入链。
+  # 典型事故：bootstrap 的 cu124 索引 torch 停更在 2.6.0，而 mjlab(main) 要求
+  # torch>=2.7、tensordict 需要 torch>=2.9 的 is_structseq_instance（2.9 才加入），
+  # 于是 import mjlab.tasks 时才崩在 rsl_rl→tensordict，堆栈很长不好认。
+  # 这里提前拦下并直接给修复命令。
+  "$REPO/$VENV/bin/python" - <<'PY'
+import sys
+
+try:
+    import torch
+except Exception as e:
+    print(f"[ERR] torch 导入失败：{e!r}")
+    print("      先修环境：bash scripts/bootstrap_gpu.sh")
+    sys.exit(1)
+
+print(f"torch {torch.__version__}（cuda {torch.version.cuda}）")
+ver = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
+if ver < (2, 9):
+    print(f"[ERR] torch {torch.__version__} < 2.9 —— mjlab(main) 要求 torch>=2.7，")
+    print("      tensordict 需要 torch>=2.9 的 is_structseq_instance；当前版本")
+    print("      import mjlab.tasks 时会崩在 rsl_rl→tensordict（长堆栈）。")
+    print("      修复（驱动 CUDA >= 12.6）：")
+    print("        uv pip install --python .venv/bin/python \\")
+    print("          --index-url https://download.pytorch.org/whl/cu126 \\")
+    print("          --force-reinstall torch")
+    print("      驱动 CUDA 12.4/12.5 无解（cu124 索引 torch 停更 2.6.0）：")
+    print("      需先升级 NVIDIA 驱动（570+ 系列）再重装。")
+    sys.exit(1)
+
+try:
+    import tensordict  # noqa: F401
+    from torch.utils._pytree import is_structseq_instance  # noqa: F401
+except Exception as e:
+    print(f"[ERR] tensordict 与 torch 不匹配：{e!r}")
+    print("      重装 torch（见上），或把 tensordict 降到与当前 torch 匹配的版本。")
+    sys.exit(1)
+print("torch / tensordict 兼容 ✔")
+PY
+}
+
 check_tasks() {
+  check_torch
   step "自检任务注册"
   "$REPO/$VENV/bin/python" - <<'PY'
 import sys
