@@ -114,6 +114,21 @@ import mjlab.tasks.registry  # noqa: F401
 print("    mjlab.tasks.registry OK")
 PY
 
+# 任务包是**软链接**挂在 site-packages/mjlab/tasks/crab -> 仓库 train/mjlab_tasks/crab
+# 的（install_task.sh 的设计：仓库即唯一真源）。mjlab 一旦被重装（重跑本脚本、
+# uv 顺带修复依赖、或手动 uv pip install -U mjlab），site-packages/mjlab 整个
+# 被替换，链接就没了，表现为 `ModuleNotFoundError: No module named
+# 'mjlab.tasks.crab'`（2026-12-07 新服务器实测踩到）。这里幂等重挂 + 自检，
+# 免得装完环境还要人肉补一步。
+if [ -f train/install_task.sh ]; then
+  echo "    挂载 crab 任务包并自检（train/install_task.sh）"
+  # 自检要求 elf3_robot_only.xml 在位，缺了就先生成（deploy_gpu.sh 也会做，幂等）
+  if [ ! -f "sim/vendor/bxi_controller_ros2/src/bxi_example_py_elf3/data/mujoco_simulation/elf3_robot_only.xml" ]; then
+    "$VENV/bin/python" train/assets/make_robot_xml.py
+  fi
+  bash train/install_task.sh
+fi
+
 echo "    再装 torch（$TORCH_CU）—— 必须放最后并强制重装，"
 echo "    否则 mjlab/mujoco-warp 的依赖会把 torch 升级成与驱动不匹配的 CUDA 版本"
 # 索引可覆盖（2026-11-23）：download.pytorch.org 国内机房常慢/不通。换普通 PyPI
