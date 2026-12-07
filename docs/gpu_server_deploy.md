@@ -20,7 +20,7 @@
 
 | 组件 | 版本要求 | 说明 |
 |---|---|---|
-| NVIDIA 驱动 | **≥ 550（CUDA 12.8）**，最低 12.4 | 决定能装哪个 cuXXX 的 torch |
+| NVIDIA 驱动 | **≥ R580（CUDA 13.0）**，2026-12 起是硬要求 | 决定能装哪个 cuXXX 的 torch。**warp 1.20（mujoco-warp 依赖）要求驱动 CUDA ≥ 13.0**；mjlab(main) 要求 torch ≥ 2.7、tensordict 0.14 需要 torch ≥ 2.9（最低只有 cu126 构建，需驱动 ≥ 12.6）。驱动 12.4/12.5 已跑不动本仓库训练，见 §2.2 与 §8.3 |
 | Ubuntu | 22.04 LTS | 24.04 也可，但 EGL 相关包名略有差异 |
 | Python | **3.11**（严格） | 3.10 缺 wheel，3.13 对 mujoco-warp 支持不全 |
 | uv | 最新 | 建 venv 与装包，比 pip 快很多 |
@@ -56,18 +56,32 @@ torch.version.cuda  ≤  驱动支持的 CUDA 版本
 历史上踩过一次：服务器驱动只到 CUDA 12.4，但依赖把 torch 顶到了 cu130，
 训练脚本启动即失败。
 
+**2026-12-07 实测补充的「下限规则」**（只满足上面那条还不够）：
+
+```
+驱动支持的 CUDA  ≥  13.0   ← warp 1.20（mujoco-warp 依赖）的硬要求
+驱动支持的 CUDA  ≥  12.6   ← torch ≥ 2.9 的最低构建是 cu126
+                             （tensordict 0.14 需要 torch 2.9 才有的
+                               is_structseq_instance；cu124 索引停在 2.6.0）
+```
+
+驱动 12.4 / 12.5（R550 系）两条都过不去 → **必须升级到 R580+**。
+
 ### 2.2 选型对照
 
-| 驱动 CUDA | 装哪个 torch | bootstrap 行为 |
+| 驱动 CUDA | 装哪个 torch | bootstrap / 结论 |
 |---|---|---|
-| ≥ 13.0 | cu130 | 自动 |
-| 12.8 – 12.9 | cu128（最省心） | 自动 |
-| 12.6 – 12.7 | cu126 | 自动 |
-| 12.4 – 12.5 | cu124 | 自动 |
-| < 12.4 | 先升级驱动 | 不建议硬撑 |
+| ≥ 13.0 | cu130 | 自动，**唯一推荐档** |
+| 12.8 – 12.9 | cu128 | torch 能装，但 warp 1.20 拒绝（要 ≥13.0）→ 升驱动 |
+| 12.6 – 12.7 | cu126 | 同上 → 升驱动 |
+| 12.4 – 12.5 | ✘ 无解 | cu124 索引 torch 停更 2.6.0（< mjlab 要求的 2.7 / tensordict 需要的 2.9）；bootstrap 直接报错要求升驱动 |
+| < 12.4 | ✘ 无解 | 先升级驱动 |
 
 `bootstrap_gpu.sh` 会读 `nvidia-smi` 里的 `CUDA Version:` 自动落到上表某一档；
 也可以强制指定：`TORCH_CU=cu126 bash scripts/bootstrap_gpu.sh`。
+torch 源也可覆盖（download.pytorch.org 不通时）：
+`TORCH_INDEX=https://mirrors.aliyun.com/pypi/simple/ bash scripts/bootstrap_gpu.sh`
+（此时装的是 PyPI 版 torch 默认 CUDA 构建，`TORCH_CU` 不再起作用）。
 
 ### 2.3 安装顺序（这条比版本号更重要）
 
@@ -309,6 +323,10 @@ WANDB_MODE=disabled PYTHONUNBUFFERED=1 train Elf3-Crab-Residual \
 
 | 报错 | 原因 | 处理 |
 |---|---|---|
+| 装 torch 时 `pypi.nvidia.com` / `.cn` 重试超时 | 服务器残留 NVIDIA extra-index（pip.conf / uv.toml / 环境变量）抢走 `nvidia-cublas-cu12` 的解析（uv 索引优先级与 pip 不同；本仓库与 mjlab 都不声明该源） | 删掉指向 `pypi.nvidia.*` 的 extra-index 行，或 `unset UV_INDEX_URL UV_EXTRA_INDEX_URL UV_DEFAULT_INDEX PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_FIND_LINKS` 后重跑（§8.3 #1） |
+| `ImportError: cannot import name 'is_structseq_instance' from 'torch.utils._pytree'`（rsl_rl→tensordict 长堆栈） | torch 版本太旧（cu124 索引停在 2.6.0），tensordict 0.14 需要 torch ≥ 2.9 | `uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cu126 --force-reinstall torch`（**必须带 `--python`**，否则容易装错环境）；`run_squat_train.sh` 已加前置检查直接拦（§8.3 #2） |
+| `ModuleNotFoundError: No module named 'mjlab.tasks.crab'` | crab 任务包是软链接挂在 `site-packages/mjlab/tasks/crab`，mjlab 被重装后链接丢失 | `bash train/install_task.sh`（缺 `elf3_robot_only.xml` 时先 `.venv/bin/python train/assets/make_robot_xml.py`）；bootstrap 已改为装完自动重挂（§8.3 #3） |
+| 训练启动 `ValueError: Invalid device identifier: cuda:0` / `insufficient CUDA driver version` | warp 1.20 要求驱动 CUDA ≥ 13.0，机器驱动更低（Warp 只列 cpu） | 升级 NVIDIA 驱动到 R580+；`deploy_gpu.sh` 体检已提前拦（<13.0 直接 die）（§8.3 #4） |
 | `torch.cuda.is_available() == False` | torch 的 CUDA 版本高于驱动 | 按 §2.2 重装匹配的 cuXXX，`--force-reinstall` |
 | `ModuleNotFoundError: mjlab.tasks.registry` | 装的是 PyPI 版 mjlab | `git clone https://ghproxy.net/https://github.com/mujocolab/mjlab.git /tmp/mjlab && uv pip install /tmp/mjlab`（`bootstrap_gpu.sh` 已自动按 main 装并校验） |
 | `ImportError: libEGL.so.1` | 缺系统库 | `apt install libegl1 libgl1` |
@@ -320,16 +338,103 @@ WANDB_MODE=disabled PYTHONUNBUFFERED=1 train Elf3-Crab-Residual \
 
 ---
 
-## 8. 换机检查清单
+## 8. 新服务器训练 squat / hold（2026-12-07 实测）
+
+> 目标：在新 GPU 服务器上从零搭环境并重训 `Elf3-Squat-Hold`（obs 126 维真机对齐
+> + 外力触碰扰动）。crab 任务共用同一套环境，本节只讲 squat / hold 的流程与坑。
+> hold 重训设计见 `docs/squat_hold_retrain.md`，真机部署见 `docs/squat_hw_deploy.md`。
+
+### 8.1 环境硬要求（先查这一条，不满足别开始）
+
+| 项 | 要求 | 不满足的后果 |
+|---|---|---|
+| 驱动 CUDA | **≥ 13.0**（NVIDIA R580+） | warp 1.20 只认 cpu → `Invalid device identifier: cuda:0` |
+| Python | 3.11 | mjlab / warp 对 3.13 支持不全 |
+| 磁盘 | ≥ 40 GB | 依赖 + checkpoint 放不下 |
+| 网络 | 能访问 github.com | mjlab 必须装 GitHub main（PyPI 版无 `tasks.registry`） |
+
+查驱动：`nvidia-smi | grep "CUDA Version"`。驱动 12.4/12.5（R550）实测跑不起来：
+torch ≥ 2.9 最低只有 cu126 构建（需 ≥ 12.6），warp 1.20 还要 ≥ 13.0 —— 只能升驱动
+（`sudo apt install -y nvidia-driver-580 && sudo reboot`；**云主机请在控制台换带新驱动
+的镜像**，别在系统里直接 apt 装驱动以免失联）。
+
+### 8.2 完整步骤
+
+```bash
+# 1. 克隆（确认拿到含 hold 重训配置的提交）
+git clone https://github.com/gradfly/elf3-climb-VR ~/elf3 && cd ~/elf3
+git log --oneline -5          # 应能看到 hold 重训配置 / bootstrap 相关提交
+
+# 2. 一键部署：体检 → venv(py3.11 + torch + mjlab main) → 资产 → 任务注册 → crab 冒烟
+bash scripts/deploy_gpu.sh
+#    驱动 < 13.0 会在体检阶段就被拦下（2026-12-07 起）；参考表 squat_ref_v1.npz
+#    与 crab_ref_v1.npz 都随仓库提供，无需重建
+
+# 3. 蹲起任务冒烟，确认 hold 重训配置生效（没有这几行别开训）
+bash scripts/run_squat_train.sh smoke
+#    [hold] squat（极限蹲保持）：40.0 s/回合，参考冻结在 down 第 123/123 帧
+#    [hold] actor 观测 126 维（base_ang_vel+projected_gravity+joint_pos+joint_vel+actions+traj_joint_err）
+#    [hold] 扰动事件：push_robot+touch_robot
+
+# 4. 正式训练（40 s 回合）
+HOLD_EPISODE=40 bash scripts/run_squat_train.sh hold-squat
+#    NUM_ENVS 默认 1024、ITERS 默认 6000，可按显存调
+#    日志实时 tee 到 ~/train_squat_hold_squat.log；tee 后面绝不能再接 tail -N
+#    另开终端看逐轮指标：
+#    tail -F ~/train_squat_hold_squat.log | grep --line-buffered -E \
+#      'Learning iteration|Mean reward|Mean episode length|Metrics/'
+
+# 5. 训练中检查（20 s+ 是否稳在参考蹲姿：tilt ~18.5° 不漂、z > 0.48）
+bash scripts/run_squat_train.sh play hold-squat
+bash scripts/run_squat_train.sh video hold-squat      # 导出 mp4 离线看
+
+# 6. 导出 ONNX（自动找最新 checkpoint）
+.venv/bin/python train/export_onnx.py --squat hold-squat
+#    产物 logs/export/squat_hold_squat.onnx + 同名契约 json
+#    核对：obs_dim=126；metadata observation_names 为 6 项
+#      base_ang_vel,projected_gravity,joint_pos,joint_vel,actions,traj_joint_err
+
+# 7. 拉回本地（在本地执行，不在服务器）
+SERVER=user@<IP> bash scripts/sync_back.sh
+cp logs/export/squat_hold_squat.onnx \
+   sim/vendor/bxi_controller_ros2/src/bxi_example_py_elf3/mods/com.bxi.squat_actions/assets/squat_hold.onnx
+
+# 8. 本地验收（Windows）
+python mods/com.bxi.squat_actions/verify_policy.py               # 应识别 hold obs_dim=126
+python launch/verify_squat_sim.py --policy hold --diag-every 30  # 60 s 长保持
+python launch/verify_squat_sim.py --obs-mode train               # 全链 down→hold→up
+#    通过后 plugin.py 的 hold_mode 切回 "onnx" → colcon build → 真机吊架首验
+```
+
+### 8.3 本轮实测踩坑（按出现顺序）
+
+| # | 现象 | 根因 | 处理 |
+|---|---|---|---|
+| 1 | 装 torch 时 `pypi.nvidia.com` / `.cn` 5 次重试超时（127.9 s） | 服务器**残留 NVIDIA extra-index**（pip.conf / uv.toml / 环境变量）抢走 `nvidia-cublas-cu12` 的解析；uv 的索引优先级与 pip 不同，本仓库与 mjlab/mujoco-warp 都不声明该源 | 找出来源（`env \| grep -iE 'pip_\|uv_'`、`cat ~/.config/pip/pip.conf /etc/pip.conf ~/.config/uv/uv.toml`），删掉指向 `pypi.nvidia.*` 的行；或 `unset UV_INDEX_URL UV_EXTRA_INDEX_URL UV_DEFAULT_INDEX PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_FIND_LINKS` 后重跑 |
+| 2 | `ImportError: cannot import name 'is_structseq_instance' from 'torch.utils._pytree'`（rsl_rl→tensordict 长堆栈） | 装了 torch **2.6.0+cu124**（cu124 索引已停更），而 mjlab 要求 torch ≥ 2.7、tensordict 0.14 需要 torch ≥ 2.9（该 API 2.9 才加入） | `uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cu126 --force-reinstall torch`；**必须带 `--python .venv/bin/python`**，否则没激活 venv 时会装错环境（"重装没生效"的常见原因）。索引实测（2026-12）：cu126=2.14.1 / cu128=2.11.0 / cu130=2.14.1 |
+| 3 | `ModuleNotFoundError: No module named 'mjlab.tasks.crab'` | crab 任务包是**软链接**挂在 `site-packages/mjlab/tasks/crab` → 仓库；mjlab 被重装（重跑 bootstrap / uv 顺带修复依赖）后链接丢失 | `bash train/install_task.sh`（缺 `elf3_robot_only.xml` 时先 `.venv/bin/python train/assets/make_robot_xml.py`）。bootstrap 已改为装完 mjlab 自动重挂 + 自检 |
+| 4 | 训练启动 `ValueError: Invalid device identifier: cuda:0`（Warp 只列 cpu，日志有 `insufficient CUDA driver version`） | warp 1.20 要求驱动 CUDA ≥ 13.0，机器是 12.4（R550） | 升级 NVIDIA 驱动到 R580+；`deploy_gpu.sh` 体检已提前拦（< 13.0 直接 die） |
+
+### 8.4 脚本侧已内置的防复发机制
+
+- `deploy_gpu.sh`：体检要求驱动 CUDA ≥ 13.0，不满足直接报错并给升驱动指引。
+- `bootstrap_gpu.sh`：驱动 < 12.6 明确报错（cu124 陷阱）；mjlab 装完自动重挂 crab
+  任务包并自检（缺 xml 时先生成）；torch 安装失败打印三步排查；`TORCH_INDEX` 可覆盖默认源。
+- `run_squat_train.sh`：所有模式前置 `check_torch()` —— torch < 2.9 直接拦下并打印
+  修复命令，同时验证 tensordict 与 `is_structseq_instance` 可导入。
+
+---
+
+## 9. 换机检查清单
 
 按顺序打勾，一条不落：
 
-1. [ ] `nvidia-smi` 的 CUDA 版本 ≥ 12.4，且记下具体值
+1. [ ] `nvidia-smi` 的 CUDA 版本 **≥ 13.0**（warp 1.20 硬要求），且记下具体值
 2. [ ] `bash scripts/bootstrap_gpu.sh` 末尾两行校验全绿（EGL + CUDA）
 3. [ ] `make_robot_xml.py` 输出 `nq=38 nv=37 nu=0`
-4. [ ] `install_task.sh` 输出 4 个任务
-5. [ ] `train/assets/ref_tables/crab_ref_v1.npz` 存在（仓库自带，241 KB）
-6. [ ] 三层冒烟全过
+4. [ ] `install_task.sh` 输出 **12 个任务**齐全（含 Elf3-Squat-* / Elf3-*-Hold）
+5. [ ] `train/assets/ref_tables/crab_ref_v1.npz` 与 `squat_ref_v1.npz` 存在（仓库自带）
+6. [ ] 三层冒烟全过（squat 任务另跑 `bash scripts/run_squat_train.sh smoke`，见 §8.2）
 7. [ ] **`uv pip freeze > requirements.lock.txt` 并提交**——否则下次换机版本又会漂
 8. [ ] `logs/` 指向数据盘；`sync_back.sh` 定时回传配好
 
@@ -353,7 +458,7 @@ python train/export_onnx.py --task Elf3-Crab-Residual \
 
 ---
 
-## 9. 时长与成本参考
+## 10. 时长与成本参考
 
 | 项 | 参考值 | 来源 |
 |---|---|---|
@@ -367,11 +472,13 @@ python train/export_onnx.py --task Elf3-Crab-Residual \
 
 ---
 
-## 10. 与其他文档的关系
+## 11. 与其他文档的关系
 
 | 文档 | 内容 |
 |---|---|
 | `docs/crab_rl_training.md` | 任务建模、奖励、课程、PPO 超参、验收指标 |
 | `train/README.md` | 任务安装、冒烟、训练、续训、导出、残差任务细节 |
+| `docs/squat_hold_retrain.md` | hold 重训方案（obs 126 维真机对齐 + 外力触碰扰动）与训练/导出/验收命令 |
+| `docs/squat_hw_deploy.md` | 三份蹲起 ONNX 的真机部署 SOP（按键、增益、急停、trim 兜底） |
 | `README.md` §3 | 脚本步态（无 RL）的一键跑法与体检基线 |
-| 本文 | 机器怎么选、环境怎么装、换机怎么验 |
+| 本文 | 机器怎么选、环境怎么装、换机怎么验、squat/hold 新机流程（§8） |

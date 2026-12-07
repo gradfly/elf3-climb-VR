@@ -102,9 +102,21 @@ ELF3_HOLD_EPISODE=40 bash scripts/run_squat_train.sh hold-squat
 
 ## 二、训练与导出命令（训练机）
 
+> **环境前置（2026-12-07 实测踩坑后补）**：驱动 CUDA 必须 **≥ 13.0**（NVIDIA R580+，
+> warp 1.20 硬要求）；torch 必须 ≥ 2.9（tensordict 需要 `is_structseq_instance`，
+> cu124 索引停在 2.6.0 不行）。新服务器从零搭环境的完整流程 + 4 个实测坑见
+> **`docs/gpu_server_deploy.md` §8**；日常只需重装 torch / 重挂任务包时看下面。
+
 ```bash
 # 0. 若报 "当前 mjlab 没有 mdp.apply_body_impulse"：先升级 mjlab
 bash scripts/bootstrap_gpu.sh
+
+# 0b. 若 torch < 2.9（报 is_structseq_instance）：重装（必须带 --python 指定 venv）
+uv pip install --python .venv/bin/python \
+  --index-url https://download.pytorch.org/whl/cu126 --force-reinstall torch
+
+# 0c. 若报 ModuleNotFoundError: mjlab.tasks.crab（mjlab 被重装丢了任务包软链接）：
+bash train/install_task.sh     # 缺 elf3_robot_only.xml 时先跑 train/assets/make_robot_xml.py
 
 # 1. 冒烟（可选，确认 126 维观测与 touch 事件就位）
 bash scripts/run_squat_train.sh smoke
