@@ -80,8 +80,15 @@ else
   echo "    驱动 CUDA: $DRV_CUDA"
   MAJ="${DRV_CUDA%%.*}"
   MIN="${DRV_CUDA#*.}"
-  if [ "$MAJ" -lt 12 ] || { [ "$MAJ" -eq 12 ] && [ "$MIN" -lt 4 ]; }; then
-    die "驱动只到 CUDA $DRV_CUDA（< 12.4）—— 先升级驱动，硬装 torch 只会得到 cuda_available=False"
+  # 2026-12-07：门槛从 12.4 提到 13.0。实测驱动 12.4（R550）上：
+  #   - warp 1.20（mujoco-warp 依赖）硬性要求驱动 CUDA>=13.0，训练启动时
+  #     只列 cpu 设备 -> ValueError: Invalid device identifier: cuda:0；
+  #   - tensordict 要求 torch>=2.9，而 torch 2.9+ 最低只有 cu126 构建（需驱动>=12.6）。
+  # 两条都过不去，只能升驱动（CUDA 13.0 对应 NVIDIA R580+ 系列）。
+  if [ "$MAJ" -lt 13 ]; then
+    die "驱动只到 CUDA $DRV_CUDA（< 13.0）：mujoco-warp 的 warp 1.20 要求驱动 CUDA>=13.0，torch>=2.9 也需 >=12.6。
+     先升级 NVIDIA 驱动（R580+ 系列）：sudo apt install -y nvidia-driver-580 && sudo reboot
+     升完 nvidia-smi 显示 CUDA Version >= 13.0 再跑本脚本。"
   fi
 fi
 
