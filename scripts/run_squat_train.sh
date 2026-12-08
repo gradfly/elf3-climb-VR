@@ -147,6 +147,48 @@ if ver < (2, 9):
     print("      需先升级 NVIDIA 驱动（570+ 系列）再重装。")
     sys.exit(1)
 
+# 2026-12-08 加：libcuda 驱动库自检。warp 1.20 初始化时如果 dlopen 到 CUDA
+# Toolkit 的 stubs/libcuda.so，所有驱动 API 返回 34（CUDA_ERROR_STUB_LIBRARY），
+# 于是只列出 cpu 设备 -> ValueError: Invalid device identifier: cuda:0。
+# nvidia-smi 自己能连真实驱动，所以部署体检可能全绿，必须在这里单独查。
+import ctypes
+import shutil
+
+if shutil.which("nvidia-smi"):
+    loaded = []
+    for name in ("libcuda.so", "libcuda.so.1"):
+        try:
+            loaded.append((name, ctypes.CDLL(name)))
+        except OSError:
+            pass
+    if not loaded:
+        print("[ERR] nvidia-smi 在，但加载不到 libcuda.so / libcuda.so.1。")
+        print("      容器需挂载驱动库（/usr/local/nvidia/lib64）并用 --gpus all 启动；")
+        print("      裸机查：ldconfig -p | grep libcuda")
+        sys.exit(1)
+    for name, lib in loaded:
+        try:
+            ver = ctypes.c_int()
+            rc = lib.cuDriverGetVersion(ctypes.byref(ver))
+        except Exception as e:
+            print(f"[ERR] {name} 没有 cuDriverGetVersion：{e!r}")
+            sys.exit(1)
+        if rc == 34:
+            print(f"[ERR] {name} 是 CUDA stub library（错误 34 = CUDA_ERROR_STUB_LIBRARY）。")
+            print("      warp 因此只看到 cpu，训练会崩在 'Invalid device identifier: cuda:0'。")
+            print("      诊断：echo $LD_LIBRARY_PATH | tr ':' '\\n' | grep -i stub")
+            print("            ldconfig -p | grep libcuda")
+            print("      修复：从 LD_LIBRARY_PATH 去掉 /usr/local/cuda/.../stubs（及 conda stubs 目录），")
+            print("            确认 libcuda.so.1 指向真实驱动（readlink -f 看目标，应在 /usr/lib 或 /usr/local/nvidia）")
+            sys.exit(1)
+        if rc != 0:
+            print(f"[ERR] {name}.cuDriverGetVersion 返回 {rc}，驱动不可用（确认 nvidia-smi 仍正常）")
+            sys.exit(1)
+        if ver.value < 13000:
+            print(f"[ERR] 驱动 CUDA {ver.value//1000}.{(ver.value%1000)//10} < 13.0：warp 1.20 要求 R580+。")
+            sys.exit(1)
+        print(f"libcuda OK：{name} -> 驱动 CUDA {ver.value//1000}.{(ver.value%1000)//10}")
+
 try:
     import tensordict  # noqa: F401
     from torch.utils._pytree import is_structseq_instance  # noqa: F401
