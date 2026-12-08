@@ -462,4 +462,4 @@ echo "    grep -o 'Metrics/base_xy: [0-9.]*'         ~/train_squat_down.log | ta
 echo "    grep -o 'Metrics/base_yaw_deg: [0-9.]*'    ~/train_squat_down.log | tail -5"
 echo "    grep -o 'Metrics/arm_leg_touch: [0-9.]*'   ~/train_squat_down.log | tail -5"
 echo "    grep -o 'Metrics/joint_speed: [0-9.]*'     ~/train_squat_hold_squat.log | tail -5"
-echo "    tensorboard --logdir logs/rsl_rl/elf3_squat_down --port 6006"
+echo "    .venv/bin/tensorboard --host 0.0.0.0 --port 6006 --logdir logs/rsl_rl/elf3_squat_down  （无此命令：uv pip install --python .venv/bin/python tensorboard）"

@@ -166,7 +166,9 @@ start_method  Extra inputs are not permitted
 而 rsl_rl 里写死了这个参数。**不要去改 venv 里的 rsl_rl**（升级会被覆盖）。
 
 - 用 tensorboard 时指标写在 `logs/rsl_rl/elf3_crab/<时间戳>/`，  
-  看曲线：`tensorboard --logdir logs/rsl_rl/elf3_crab --port 6006`（配 SSH 端口转发）。
+  看曲线：`.venv/bin/tensorboard --host 0.0.0.0 --port 6006 --logdir logs/rsl_rl/elf3_crab`
+  （别用裸 `tensorboard`：未激活 venv 会 `command not found`；缺命令则
+  `uv pip install --python .venv/bin/python tensorboard`；本地配 SSH `-L 6006:127.0.0.1:6006` 转发）。
 - 想强制用 wandb：`--agent.logger wandb`（必须先把 wandb 降到兼容版本）。
 
 ---

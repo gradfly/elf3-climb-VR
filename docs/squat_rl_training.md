@@ -183,7 +183,9 @@ MUJOCO_GL=egl PYTHONUNBUFFERED=1 .venv/bin/train Elf3-Squat-Up \
   且 traceback 看不到。**`tee` 后面不要再接 `tail -N`**，见 §2.3.1。
 - 曲线与 checkpoint 落在 `logs/rsl_rl/elf3_squat_down/` 和 `logs/rsl_rl/elf3_squat_up/`
   （两边实验名分开，别混），
-  看曲线：`tensorboard --logdir logs/rsl_rl --port 6006`。
+  看曲线：`.venv/bin/tensorboard --host 0.0.0.0 --port 6006 --logdir logs/rsl_rl`
+  （别用裸 `tensorboard`：未激活 venv 会 `command not found`；缺命令则
+  `uv pip install --python .venv/bin/python tensorboard`；本地配 SSH `-L 6006:127.0.0.1:6006` 转发）。
 
 ### 2.3.1 训练中「每轮指标」要实时可见
 

@@ -226,7 +226,7 @@ else
   if [ -n "$RUN_DIR" ]; then
     echo "    本次 run: $RUN_DIR"
     ls -1 "$RUN_DIR" | sed 's/^/      /'
-    echo "    看曲线：tensorboard --logdir $LOG_DIR/rsl_rl"
+    echo "    看曲线：.venv/bin/tensorboard --host 0.0.0.0 --port 6006 --logdir $LOG_DIR/rsl_rl"
   else
     warn "没找到 logs/rsl_rl/elf3_crab/<run> —— 检查 --log-root 与写盘权限"
   fi

@@ -93,7 +93,7 @@ fi
 
 echo "==> [5/6] 先装 MuJoCo 生态（mujoco / mujoco-warp）"
 uv pip install --index-url "$PIP_INDEX" \
-  mujoco mujoco-warp numpy pyyaml
+  mujoco mujoco-warp numpy pyyaml tensorboard
 
 # mjlab 必须装 GitHub main，不能用 PyPI 发行版：
 # PyPI 版的 mjlab 没有 mjlab.tasks.registry，train/install_task.sh 会直接

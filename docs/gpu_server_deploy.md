@@ -389,6 +389,10 @@ HOLD_EPISODE=40 bash scripts/run_squat_train.sh hold-squat
 # 5. 训练中检查（20 s+ 是否稳在参考蹲姿：tilt ~18.5° 不漂、z > 0.48）
 bash scripts/run_squat_train.sh play hold-squat
 bash scripts/run_squat_train.sh video hold-squat      # 导出 mp4 离线看
+#    看曲线别用裸 tensorboard（未激活 venv 会 command not found）：
+#      .venv/bin/tensorboard --host 0.0.0.0 --port 6006 --logdir logs/rsl_rl
+#      若提示无此命令：uv pip install --python .venv/bin/python tensorboard
+#      本地看：ssh -L 6006:127.0.0.1:6006 <user>@<server> -p <port>，浏览器开 localhost:6006
 
 # 6. 导出 ONNX（自动找最新 checkpoint）
 .venv/bin/python train/export_onnx.py --squat hold-squat
