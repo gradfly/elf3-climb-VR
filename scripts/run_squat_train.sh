@@ -85,6 +85,24 @@ export ELF3_SQUAT_HOLD="${HOLD:-${ELF3_SQUAT_HOLD:-5.0}}"
 export ELF3_SQUAT_ARM_GUARD="${ARM_GUARD:-${ELF3_SQUAT_ARM_GUARD:-1}}"
 export ELF3_HOLD_EPISODE="${HOLD_EPISODE:-${ELF3_HOLD_EPISODE:-20.0}}"
 
+# 2026-12-08 加：LD_LIBRARY_PATH 里的 CUDA stubs 自愈。
+# CUDA Toolkit 的 stubs/libcuda.so 会让驱动 API 返回 34（CUDA_ERROR_STUB_LIBRARY），
+# warp 因此只看到 cpu，训练崩在 'Invalid device identifier: cuda:0'。
+# 在启动任何 Python 子进程前把 stubs 目录剔掉（conda 的 stubs 目录同样处理）。
+sanitize_ld_library_path() {
+  local raw="${LD_LIBRARY_PATH:-}" cleaned bad
+  [ -z "$raw" ] && return 0
+  bad="$(printf '%s' "$raw" | tr ':' '\n' | grep -i 'stub' || true)"
+  [ -z "$bad" ] && return 0
+  cleaned="$(printf '%s' "$raw" | tr ':' '\n' | grep -vi 'stub' | paste -sd: - || true)"
+  if [ "$cleaned" != "$raw" ]; then
+    echo "[fix] 已从 LD_LIBRARY_PATH 剔除 CUDA stubs 目录："
+    printf '%s\n' "$bad" | sed 's/^/       - /'
+    export LD_LIBRARY_PATH="$cleaned"
+  fi
+}
+sanitize_ld_library_path
+
 step() { echo; echo "==> $*"; }
 
 # 训练进程的 stdout/stderr 同时打到终端 + tee 写日志，两边都是实时的。
@@ -152,44 +170,47 @@ if ver < (2, 9):
 # 2026-12-08 加：libcuda 驱动库自检。warp 1.20 初始化时如果 dlopen 到 CUDA
 # Toolkit 的 stubs/libcuda.so，所有驱动 API 返回 34（CUDA_ERROR_STUB_LIBRARY），
 # 于是只列出 cpu 设备 -> ValueError: Invalid device identifier: cuda:0。
-# nvidia-smi 自己能连真实驱动，所以部署体检可能全绿，必须在这里单独查。
+# CUDA 运行时/warp 实际 dlopen 的是带 SONAME 的 libcuda.so.1；无版本号的
+# libcuda.so 命中 stub 但 .so.1 正常时不应误报（conda 环境常见）。
 import ctypes
 import shutil
 
 if shutil.which("nvidia-smi"):
-    loaded = []
-    for name in ("libcuda.so", "libcuda.so.1"):
+    def probe(name):
         try:
-            loaded.append((name, ctypes.CDLL(name)))
-        except OSError:
-            pass
-    if not loaded:
-        print("[ERR] nvidia-smi 在，但加载不到 libcuda.so / libcuda.so.1。")
-        print("      容器需挂载驱动库（/usr/local/nvidia/lib64）并用 --gpus all 启动；")
-        print("      裸机查：ldconfig -p | grep libcuda")
-        sys.exit(1)
-    for name, lib in loaded:
+            lib = ctypes.CDLL(name)
+        except OSError as e:
+            return 1, None, str(e)
         try:
             ver = ctypes.c_int()
             rc = lib.cuDriverGetVersion(ctypes.byref(ver))
         except Exception as e:
-            print(f"[ERR] {name} 没有 cuDriverGetVersion：{e!r}")
-            sys.exit(1)
-        if rc == 34:
-            print(f"[ERR] {name} 是 CUDA stub library（错误 34 = CUDA_ERROR_STUB_LIBRARY）。")
-            print("      warp 因此只看到 cpu，训练会崩在 'Invalid device identifier: cuda:0'。")
-            print("      诊断：echo $LD_LIBRARY_PATH | tr ':' '\\n' | grep -i stub")
-            print("            ldconfig -p | grep libcuda")
-            print("      修复：从 LD_LIBRARY_PATH 去掉 /usr/local/cuda/.../stubs（及 conda stubs 目录），")
-            print("            确认 libcuda.so.1 指向真实驱动（readlink -f 看目标，应在 /usr/lib 或 /usr/local/nvidia）")
-            sys.exit(1)
-        if rc != 0:
-            print(f"[ERR] {name}.cuDriverGetVersion 返回 {rc}，驱动不可用（确认 nvidia-smi 仍正常）")
-            sys.exit(1)
-        if ver.value < 13000:
-            print(f"[ERR] 驱动 CUDA {ver.value//1000}.{(ver.value%1000)//10} < 13.0：warp 1.20 要求 R580+。")
-            sys.exit(1)
-        print(f"libcuda OK：{name} -> 驱动 CUDA {ver.value//1000}.{(ver.value%1000)//10}")
+            return 1, None, repr(e)
+        return rc, ver.value, None
+
+    rc, ver, err = probe("libcuda.so.1")
+    if rc == 34:
+        print("[ERR] libcuda.so.1 是 CUDA stub library（错误 34 = CUDA_ERROR_STUB_LIBRARY）。")
+        print("      warp 因此只看到 cpu，训练会崩在 'Invalid device identifier: cuda:0'。")
+        print("      诊断：echo $LD_LIBRARY_PATH | tr ':' '\\n' | grep -i stub")
+        print("            ldconfig -p | grep libcuda")
+        print("      修复：从 LD_LIBRARY_PATH 去掉 /usr/local/cuda/.../stubs（及 conda stubs 目录），")
+        print("            确认 libcuda.so.1 指向真实驱动（readlink -f 看目标，应在 /usr/lib 或 /usr/local/nvidia）")
+        sys.exit(1)
+    if rc != 0:
+        rc0, _, _ = probe("libcuda.so")
+        extra = "（libcuda.so 可用也没用：warp 按 SONAME 只认 libcuda.so.1）" if rc0 == 0 else ""
+        print(f"[ERR] libcuda.so.1 加载不到 / cuDriverGetVersion 返回 {rc}：{err}{extra}")
+        print("      容器需挂载驱动库（/usr/local/nvidia/lib64）并用 --gpus all 启动；")
+        print("      裸机查：ldconfig -p | grep libcuda")
+        sys.exit(1)
+    if ver < 13000:
+        print(f"[ERR] 驱动 CUDA {ver//1000}.{(ver%1000)//10} < 13.0：warp 1.20 要求 R580+。")
+        sys.exit(1)
+    print(f"libcuda OK：libcuda.so.1 -> 驱动 CUDA {ver//1000}.{(ver%1000)//10}")
+    rc0, _, _ = probe("libcuda.so")
+    if rc0 == 34:
+        print("[warn] 无版本号的 libcuda.so 命中 stub（错误 34）；CUDA 运行时用 libcuda.so.1，已忽略。")
 
 try:
     import tensordict  # noqa: F401

@@ -416,7 +416,7 @@ python launch/verify_squat_sim.py --obs-mode train               # 全链 down�
 | 2 | `ImportError: cannot import name 'is_structseq_instance' from 'torch.utils._pytree'`（rsl_rl→tensordict 长堆栈） | 装了 torch **2.6.0+cu124**（cu124 索引已停更），而 mjlab 要求 torch ≥ 2.7、tensordict 0.14 需要 torch ≥ 2.9（该 API 2.9 才加入） | `uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cu126 --force-reinstall torch`；**必须带 `--python .venv/bin/python`**，否则没激活 venv 时会装错环境（"重装没生效"的常见原因）。索引实测（2026-12）：cu126=2.14.1 / cu128=2.11.0 / cu130=2.14.1 |
 | 3 | `ModuleNotFoundError: No module named 'mjlab.tasks.crab'` | crab 任务包是**软链接**挂在 `site-packages/mjlab/tasks/crab` → 仓库；mjlab 被重装（重跑 bootstrap / uv 顺带修复依赖）后链接丢失 | `bash train/install_task.sh`（缺 `elf3_robot_only.xml` 时先 `.venv/bin/python train/assets/make_robot_xml.py`）。bootstrap 已改为装完 mjlab 自动重挂 + 自检 |
 | 4 | 训练启动 `ValueError: Invalid device identifier: cuda:0`（Warp 只列 cpu，日志有 `insufficient CUDA driver version`） | warp 1.20 要求驱动 CUDA ≥ 13.0，机器是 12.4（R550） | 升级 NVIDIA 驱动到 R580+；`deploy_gpu.sh` 体检已提前拦（< 13.0 直接 die） |
-| 5 | Warp 初始化刷屏 `Failed to get driver entry point 'cuDriverGetVersion' (CUDA error 34)`、`CUDA driver not available`，只列 cpu → `Invalid device identifier: cuda:0`，但 `nvidia-smi` 正常 | 加载到 CUDA Toolkit 的**存根库** `stubs/libcuda.so`（`CUDA_ERROR_STUB_LIBRARY=34`），多数是 `LD_LIBRARY_PATH` 里带了 stubs 目录；与 #4 的「驱动太旧」不是同一故障 | `echo $LD_LIBRARY_PATH | tr ':' '\n'` 找 stubs 并去掉（含 conda stubs）；`ldconfig -p \| grep libcuda` 确认真驱动；容器需挂载驱动库（`/usr/local/nvidia/lib64`）并用 `--gpus all` 启动。`run_squat_train.sh` 的 `check_torch()` 已加 libcuda 自检，启动即报具体原因 |
+| 5 | Warp 初始化刷屏 `Failed to get driver entry point 'cuDriverGetVersion' (CUDA error 34)`、`CUDA driver not available`，只列 cpu → `Invalid device identifier: cuda:0`，但 `nvidia-smi` 正常 | 加载到 CUDA Toolkit 的**存根库** `stubs/libcuda.so`（`CUDA_ERROR_STUB_LIBRARY=34`），多数是 `LD_LIBRARY_PATH` 里带了 stubs 目录；与 #4 的「驱动太旧」不是同一故障 | `echo $LD_LIBRARY_PATH | tr ':' '\n'` 找 stubs 并去掉（含 conda stubs）；`ldconfig -p \| grep libcuda` 确认真驱动；容器需挂载驱动库（`/usr/local/nvidia/lib64`）并用 `--gpus all` 启动。`run_squat_train.sh` 启动即自动剔除 `LD_LIBRARY_PATH` 中的 stubs 目录，并按 CUDA 运行时实际使用的 `libcuda.so.1` 自检（无版本号的 `libcuda.so` 命中 stub 只警告、不误报），启动即报具体原因 |
 
 ### 8.4 脚本侧已内置的防复发机制
 
@@ -425,8 +425,11 @@ python launch/verify_squat_sim.py --obs-mode train               # 全链 down�
   任务包并自检（缺 xml 时先生成）；torch 安装失败打印三步排查；`TORCH_INDEX` 可覆盖默认源。
 - `run_squat_train.sh`：所有模式前置 `check_torch()` —— torch < 2.9 直接拦下并打印
   修复命令，同时验证 tensordict 与 `is_structseq_instance` 可导入；2026-12-08 起
-  还检查 `libcuda.so` / `libcuda.so.1`：stub library（错误 34）、加载不到、驱动
-  CUDA < 13.0 都会在训练启动前给出明确报错，不再让 warp 刷屏后才崩。
+  还检查 `libcuda.so.1`（warp/CUDA 运行时按 SONAME 加载的那个）：stub library
+  （错误 34）、加载不到、驱动 CUDA < 13.0 都会在训练启动前给出明确报错，不再让
+  warp 刷屏后才崩；无版本号的 `libcuda.so` 命中 stub 只作警告（conda 环境常见，
+  不影响 warp）。脚本还会在启动 Python 前自动把 `LD_LIBRARY_PATH` 里的 stubs
+  目录剔掉并打印 `[fix]` 行，多数情况无需手动改环境变量。
 - crab 任务包（`train/mjlab_tasks/crab/warn_overflow.py`）：mujoco-warp ≥ 3.12 的
   `linesearch/solver iterations limit reached` 是每个 world 每步打印两行，1024 env
   会瞬间淹没日志。任务包导入时给 `SimulationCfg.apply_wp_opt()` 打补丁，只清掉
