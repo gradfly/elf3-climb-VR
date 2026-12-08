@@ -315,7 +315,7 @@ WANDB_MODE=disabled PYTHONUNBUFFERED=1 train Elf3-Crab-Residual \
 ### 6.4 checkpoint 与产物
 
 - 每 50 iter 落盘一次，在 `logs/rsl_rl/elf3_crab/<时间戳>/`。
-- 竞价实例：把 `logs/` 软链到数据盘，并挂一个定时回传（见 §8）。
+- 竞价实例：把 `logs/` 软链到数据盘，并挂一个定时回传（见 §9）。
 
 ---
 
