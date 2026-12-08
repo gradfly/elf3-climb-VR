@@ -40,6 +40,8 @@
 #   VIDEO_TIMEOUT=900    play 后端等 mp4 写完的最长秒数
 #   VIDEO_BOOL=0         play 后端专用：设 1 把 --video 写成 "--video True"
 #   CR_FIX=0             设 1 把 \r 原地覆盖式进度条转成换行（旧版 rsl_rl / tqdm 用 \r 打印时）
+#   ELF3_WARN_OVERFLOW=0 默认屏蔽 mujoco-warp 的 solver/linesearch 迭代上限刷屏；
+#                        设 1 恢复警告，设 all 连真实资源溢出警告也静音（调试用）
 #
 # 日志：~/train_squat_<mode>.log（如 ~/train_squat_hold_squat.log）
 #

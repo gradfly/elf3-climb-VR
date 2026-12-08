@@ -20,6 +20,11 @@ from .env_cfg import crab_env_cfg
 from .env_cfg_residual import crab_residual_env_cfg
 from .rl_cfg import elf3_crab_ppo_runner_cfg, elf3_squat_ppo_runner_cfg
 from .squat_env_cfg import squat_env_cfg
+from .warn_overflow import install as _install_warn_overflow
+
+# mujoco-warp >= 3.12 的 solver/linesearch 迭代上限警告按 world 逐步打印，
+# 1024 env 会把训练日志淹没；这里在 warp Option 建好后只屏蔽这两位。
+_install_warn_overflow()
 
 register_mjlab_task(
     task_id="Elf3-Crab-Stairs",

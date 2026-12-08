@@ -427,6 +427,14 @@ python launch/verify_squat_sim.py --obs-mode train               # 全链 down�
   修复命令，同时验证 tensordict 与 `is_structseq_instance` 可导入；2026-12-08 起
   还检查 `libcuda.so` / `libcuda.so.1`：stub library（错误 34）、加载不到、驱动
   CUDA < 13.0 都会在训练启动前给出明确报错，不再让 warp 刷屏后才崩。
+- crab 任务包（`train/mjlab_tasks/crab/warn_overflow.py`）：mujoco-warp ≥ 3.12 的
+  `linesearch/solver iterations limit reached` 是每个 world 每步打印两行，1024 env
+  会瞬间淹没日志。任务包导入时给 `SimulationCfg.apply_wp_opt()` 打补丁，只清掉
+  `ITERATIONS` / `LS_ITERATIONS` 两位；**真实资源溢出（nefc/njmax/nconmax/CCD 等）
+  仍会报警**。启动看到 `[elf3] 已屏蔽 ...` 即为生效。调试时
+  `ELF3_WARN_OVERFLOW=1` 恢复全部警告，`ELF3_WARN_OVERFLOW=all` 连资源溢出也静音。
+  这类"迭代到上限"不同于缓冲区溢出（MuJoCo 保留最后一次迭代继续跑）；若真在意
+  收敛精度，可把 `env_cfg.py` 的 `ls_iterations=20` 提到 50，代价是吞吐下降。
 
 ---
 
