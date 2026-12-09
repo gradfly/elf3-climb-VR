@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import copy
 import os
 
 from mjlab.managers.observation_manager import ObservationTermCfg
@@ -175,6 +176,13 @@ def _set_init_pose(cfg, which: str) -> None:
     q0 = traj.q[0].cpu().numpy()
     z0 = float(traj.z[0].cpu())
     ent = cfg.scene.entities["robot"]
+    # ⚠️ 关键：robot_cfg.KEYFRAME 是模块级共享对象，get_elf3_robot_cfg() 直接
+    # 引用它。三段任务注册时会依次调用本函数，若原地改 ent.init_state，
+    # 后注册的 crawl2stand(z=0.221) 会覆盖 stand2crawl(z=1.034) 的出生高度，
+    # 导致训练时 stand2crawl 实际从 0.221 出生、z_ref 却是 1.034 → 每帧
+    # traj_z_far 全灭、训练学不到东西（2026-12-09 实测踩坑）。
+    # 必须先深拷贝成每个任务自己的对象再改。
+    ent.init_state = copy.deepcopy(ent.init_state)
     ent.init_state.pos = (0.0, 0.0, z0)
     ent.init_state.joint_pos = {n: float(v) for n, v in zip(JOINT_NAMES, q0)}
     print(f"[crawl-omni] {which}: 出生 (x=0.000, y=0.000, z={z0:.3f}) m "
