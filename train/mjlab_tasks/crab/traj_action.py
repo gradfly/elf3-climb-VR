@@ -270,6 +270,18 @@ class TrajTrackAction(JointPositionAction):
         return self._traj.xy[self._idx.clamp(max=self._traj.T - 1)]
 
     @property
+    def ref_base_xy0(self) -> torch.Tensor | None:
+        """参考轨迹第 0 帧的水平位置 [2]（世界坐标）；蹲起表无 xy 时 None。
+
+        供 crawl_omni_mdp.base_xy_err 把参考 xy 归一到「相对自身起点」，
+        与 root_xy - env_origins（相对本环境出生点）可比。ref_base_xy 本身
+        保持世界坐标，与 npz / 部署侧 _xy_ref / verify 脚本一致。
+        """
+        if self._traj.xy is None:
+            return None
+        return self._traj.xy[0]
+
+    @property
     def ref_up(self) -> torch.Tensor:
         return self._traj.up[self._idx.clamp(max=self._traj.T - 1)]
 

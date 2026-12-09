@@ -167,10 +167,12 @@ def _retune_events(cfg, which: str, play: bool) -> None:
 def _set_init_pose(cfg, which: str) -> None:
     """出生姿态 = 参考第 0 帧（站立段从站姿起，爬行段从趴姿起）。
 
-    2026-12-09 实测坑：init_state.pos 的 xy 不能设成参考表的世界坐标——
+    2026-12-09/10 实测坑：init_state.pos 的 xy 不能设成参考表的世界坐标——
     mjlab 的 reset_root_state_uniform 会在此基础上再叠 env_origins[i]（并行
-    环境网格原点），而 base_xy_err 已改成「相对各自出生点」，参考 xy 也平移到
-    起点 (0,0)。所以这里 xy 固定给 (0,0)，只保留 z0；与 squat 一致。
+    环境网格原点）。所以这里 xy 固定给 (0,0)，只保留 z0；与 squat 一致。
+    参考表 xy 仍是世界坐标（烘焙脚本原样搬运，段间连续），由 base_xy_err
+    按参考首帧归零后再与「root_xy - env_origins」比较；不要以为参考 xy
+    已经平移到 (0,0)——只有 stand2crawl 段恰好是。
     """
     traj = load_traj(REF_TABLE, TASKS[which][0])
     q0 = traj.q[0].cpu().numpy()

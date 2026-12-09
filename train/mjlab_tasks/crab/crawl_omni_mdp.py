@@ -27,17 +27,25 @@ from .squat_mdp import _term, _zeros, traj_pitch_err, traj_ref_err
 def base_xy_err(env, action_name: str = "joint_pos") -> torch.Tensor:
     """基座水平位移 - 参考水平位移 [B,2]（米），两者都相对各自出生点。
 
-    2026-12-09 实测坑：`_root_pos()` 是**世界坐标**，mjlab 的
-    `reset_root_state_uniform` 会把每个并行环境放到 `init_pos + env_origins[i]`
-    的网格上；而参考表 xy 是单条轨迹的世界坐标。直接相减会得到 |env_origins|≈5 m
-    的固定偏差，所有环境第 0 帧就被 `traj_xy_far` 判死，训练学不到东西。
-    正确做法：减去 env_origins，把世界坐标换成「离本环境出生点的位移」，
-    再与参考的「离参考起点位移」比较（参考表 xy 已平移到起点为 (0,0)）。
+    2026-12-10 实测坑（两处，缺一都会出生即被 traj_xy_far 全灭）：
+      1) `_root_pos()` 是**世界坐标**，mjlab 的 `reset_root_state_uniform` 会
+         把每个并行环境放到 `init_pos + env_origins[i]` 的网格上 → 先减
+         env_origins，换成「离本环境出生点的位移」；
+      2) 参考表 `<key>/xy` 是**整条轨迹的世界坐标**（烘焙脚本原样搬运），只有
+         stand2crawl 起点恰好是 (0,0)；crawl 起点 (-0.085,-1.001)、crawl2stand
+         起点 (0.594,-4.996)。必须再减参考自身首帧 xy[0]，换成「离参考起点
+         的位移」。否则第 0 帧就得到 1 m / 5 m 固定偏差被判死。
+
+    ref_base_xy / npz 里的 xy 仍是世界坐标（部署侧与 verify 脚本依赖它），
+    「相对化」只发生在本函数内部，不影响导出契约与回放。
     """
     t = _term(env, action_name)
     xy = t.ref_base_xy
     if xy is None:
         return torch.zeros(env.num_envs, 2, device=env.device)
+    xy0 = t.ref_base_xy0
+    if xy0 is not None:
+        xy = xy - xy0                      # 参考 xy 按自身首帧归零
     root_xy = _root_pos(env)[:, :2]
     origins = getattr(getattr(env, "scene", None), "env_origins", None)
     if origins is not None:

@@ -194,6 +194,12 @@ def main() -> None:
         blended[:, 2] = np.linspace(float(start[2]), float(stand0[2]), n_interp)
         seg3 = blended
         print("[info] 源序列无独立起立段，crawl2stand 由 60 帧关节插值合成")
+    # 2026-12-10 修复：起立段必须**原地**完成。源 OmniRetarget 的 y 会从
+    # crawl 末帧（实测 -4.996）插值回全局 0，而 _align_x 只管 x 不管 y，
+    # 导致 crawl2stand 参考相对位移 ≈5 m，出生即被 traj_xy_far(1.0) 判死。
+    # 把 y 钉在 crawl 末帧 → 起立段只有 z 抬升 + x 微移，无假水平漂移。
+    # 注意：seg1/seg2 一行未改，stand2crawl 段数据逐字节不变（保住 checkpoint）。
+    seg3[:, 1] = float(seg2[-1, 1])
     _align_x(seg3, float(seg2[-1, 0]))
 
     _write_one("stand2crawl", seg1, dt, names, out_dir, args.freeze_s,
