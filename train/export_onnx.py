@@ -29,8 +29,10 @@ rsl_rl 版本的 `runner.export_policy_to_onnx` 时有时无（方法名还从
 失败就用 `runner.alg.actor` 走 `torch.onnx.export`。服务器上
 `runner.alg.actor` 已经把 obs 归一化模块包在图里（见 diagnose_policy.py 的
 「归一化统计量体检」），导它不会丢 running mean/var。
-导出后用 onnxruntime 与 `get_inference_policy()` 做一次数值对拍，
+导出后用 onnxruntime 与「导出同源的模块」做一次数值对拍，
 不一致直接报错 —— 一个能加载但输出错误的 ONNX 比没有 ONNX 更危险。
+不对拍 `get_inference_policy()`：旧版 rsl_rl 的推理路径在 PyTorch 2.9 下会抛
+`IndexError: too many indices for tensor of dimension 2`，详见 _verify_policy_module。
 """
 from __future__ import annotations
 
@@ -172,6 +174,65 @@ def _find_actor(runner):
     return None
 
 
+def _verify_policy_module(runner, obs_dim: int, device: str):
+    """返回 (module, label)：与 ONNX 导出同源、且直接吃裸 tensor 的推理模块。
+
+    ONNX 的输入契约是裸 tensor [1, obs_dim]，所以 reference 必须同时满足：
+      ① 与导出用的是同一个模块 —— 否则对拍不过等于白做，甚至误报；
+      ② 能吃裸 tensor —— 新版 rsl_rl 的 MLPModel.forward 吃 TensorDict，
+         直接把 tensor 喂它会踩到 obs_group[seq] 那条索引路径。
+
+    候选按导出路径的优先级排列：
+      1. alg.get_policy().as_onnx() —— mjlab runner 自带导出用的就是它
+      2. _find_actor(runner)        —— torch 直出兜底用的 actor
+
+    明确弃用 runner.get_inference_policy()：
+      旧版 rsl_rl 的推理包装在 PyTorch 2.9 下用 `obs_group[seq]`（list 索引）
+      取观测维度，会抛 `IndexError: too many indices for tensor of dimension 2`；
+      它和 ONNX 导出也不是同一个模块，拿它对拍本身就不可靠。
+    """
+    import torch
+
+    alg = getattr(runner, "alg", None)
+
+    def probe(mod, label):
+        """试探模块能否吃裸 tensor；能吃就返回 (mod, label)，否则 None。"""
+        if not isinstance(mod, torch.nn.Module):
+            return None
+        mod = mod.to(device).eval()
+        with torch.no_grad():
+            try:
+                out = mod(torch.zeros(1, obs_dim, device=device))
+            except Exception:                                   # noqa: BLE001
+                return None
+        if isinstance(out, (tuple, list)):
+            out = out[0]
+        if not hasattr(out, "shape"):
+            return None
+        return mod, label
+
+    # 1. runner 自带导出路径：get_policy().as_onnx()（新版 mjlab/rsl_rl）
+    get_policy = getattr(alg, "get_policy", None)
+    if callable(get_policy):
+        try:
+            policy = get_policy()
+            as_onnx = getattr(policy, "as_onnx", None)
+            if callable(as_onnx):
+                got = probe(as_onnx(), "alg.get_policy().as_onnx()")
+                if got:
+                    return got
+        except Exception as e:                                  # noqa: BLE001
+            print(f"[warn] get_policy().as_onnx() 探测失败：{e!r}")
+
+    # 2. torch 直出路径：_find_actor()（导出时喂的就是裸 tensor）
+    actor = _find_actor(runner)
+    if actor is not None:
+        got = probe(actor, "_find_actor()")
+        if got:
+            return got
+    return None
+
+
 # ---------------------------------------------------------------- 导出
 def _export_runner(runner, out: Path) -> bool:
     """优先用 runner 自带导出；方法名/签名跨版本变过，逐个试。"""
@@ -239,7 +300,7 @@ def _export_torch(runner, obs_dim: int, out: Path, device: str) -> None:
 
 
 def _verify(out: Path, obs_dim, runner, device: str) -> dict:
-    """用 onnxruntime 与 get_inference_policy 对拍，防止导出到错的模块/丢归一化。"""
+    """用 onnxruntime 与「导出同源模块」对拍，防止导出到错的模块/丢归一化。"""
     try:
         import numpy as np
         import onnxruntime as ort
@@ -262,15 +323,23 @@ def _verify(out: Path, obs_dim, runner, device: str) -> dict:
         return {"verified": False, "reason": "对拍异常：拿不到确定的观测维度"}
 
     try:
-        policy = runner.get_inference_policy(device=device)
+        # reference 必须与 ONNX 同源：旧版用 get_inference_policy() 在 torch 2.9
+        # 下会抛 too many indices（obs_group[seq]），且与导出模块不一致。
+        ref = _verify_policy_module(runner, obs_dim or declared, device)
+        if ref is None:
+            return {"verified": False,
+                    "reason": "对拍异常：找不到能吃裸 tensor 的同源推理模块"
+                              "（get_policy().as_onnx() 与 _find_actor() 都不可用）"}
+        policy, label = ref
+        print(f"[info] 对拍 reference = {label}")
         rng = np.random.default_rng(0)
         x_np = rng.normal(0, 1, (1, obs_dim or declared)).astype("float32")
         x = torch.as_tensor(x_np, device=device)
         with torch.no_grad():
-            ref = policy(x)
-        if isinstance(ref, (tuple, list)):
-            ref = ref[0]
-        ref_np = ref.detach().float().cpu().numpy()
+            ref_out = policy(x)
+        if isinstance(ref_out, (tuple, list)):
+            ref_out = ref_out[0]
+        ref_np = ref_out.detach().float().cpu().numpy()
         got_np = np.asarray(sess.run(None, {inp.name: x_np})[0], dtype="float32")
         err = float(np.max(np.abs(ref_np - got_np)))
         print(f"[info] 数值对拍 max|Δ| = {err:.3e}")
