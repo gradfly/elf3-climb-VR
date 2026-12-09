@@ -56,4 +56,3 @@ else
 fi
 
 echo "==> 完成。本地 logs/ 与 web/assets/ 已更新"
-echo "    本地查看回放：启动 web 后在下拉选择「脚本步态 · 螃蟹步横移上楼」"
