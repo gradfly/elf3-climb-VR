@@ -33,6 +33,12 @@ const chrome = spawn(CHROME, [
   '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`,
   '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
   '--no-sandbox', '--no-first-run', '--disable-extensions', '--window-size=1600,1000',
+  // ⚠️ 必须绕过代理：本机环境设了 HTTP_PROXY=http://127.0.0.1:54120，无头 Chrome 会
+  // 继承它并把 localhost 也走代理。实测代理会把 /assets/live_*.bin 的响应体吞掉 ——
+  // 源站 server.mjs 日志是「GET /assets/live_wave.bin → 200 (192000 B)」，
+  // 浏览器里 fetch 却拿到 status=204 / byteLength=0，FixtureBodySource 直接报长度不符。
+  // 真机头显是直连本机 8443，不经过这台机器的代理，所以这只是测试脚手架的问题。
+  '--no-proxy-server',
   'about:blank',
 ], { stdio: 'ignore' });
 
@@ -115,13 +121,14 @@ try {
     scene: __elf.sceneMode,
     locked: __elf.vrNav ? __elf.vrNav.stageLocked : null,
     note: document.getElementById('live-note').textContent.trim().slice(0, 40),
+    noteFull: document.getElementById('live-note').textContent.trim(),
     sel: document.getElementById('opt-live').value,
     qpos: Array.from(__elf.data.qpos).map(v=>+v.toFixed(4)),
     nq: __elf.data.qpos.length,
   }))()`);
   check('实时镜像强制单人场景', st.scene === 'single', `sceneMode=${st.scene}`);
   check('stage 已锁定（摇杆漫游关闭）', st.locked === true, `stageLocked=${st.locked}`);
-  check('#live-note 有提示文字', st.note.length > 0, st.note);
+  check('#live-note 有提示文字', st.note.length > 0, st.noteFull || st.note);
   check('qpos 长度 36', st.nq === 36, `nq=${st.nq}`);
 
   // ---------------------------------------------------------------- 2. 关节限位 / NaN / 有运动
@@ -196,6 +203,10 @@ try {
   }
 
   const play = await evalJs(ws, `(async()=>{
+    // 必须先退出实时镜像：setMotion 在 live.active 时会拒绝切回放（互斥守卫），
+    // 这是设计行为，不是故障 —— 录完导出后本来就要先收工再回放。
+    __elf.stopLive();
+    await new Promise(r=>setTimeout(r,200));
     const r = await __elf.setMotion('${name}');
     await new Promise(r=>setTimeout(r,600));
     const a = Array.from(__elf.data.qpos);
@@ -209,15 +220,24 @@ try {
 
   // ---------------------------------------------------------------- 5. M5：0 帧导出
   console.log('\n== 5. M5 回归：0 帧导出 ==');
+  // 上一步为了回放已经 stopLive()，这里必须重新进 live，否则 startRecord 会被
+  // 「标定完成后才能录制」挡掉，测的就不是 0 帧导出这条路径了。
   const empty = await evalJs(ws, `(async()=>{
+    await __elf.startLive({fixture:'wave', mirror:true, distance:2.6, raw:true, maxSeconds:300});
+    for (let i=0;i<60;i++){
+      if (__elf.liveMetrics().state === 'live') break;
+      await new Promise(r=>setTimeout(r,250));
+    }
+    const st = __elf.liveMetrics().state;
     __elf.live.startRecord('verify_live_empty');
     await __elf.live.stopRecord();          // 一帧都没录就停
     await new Promise(r=>setTimeout(r,400));
-    return { note: document.getElementById('live-note').textContent.trim().slice(0,40) };
+    return { state: st, note: document.getElementById('live-note').textContent.trim().slice(0,40) };
   })()`);
   const emptyBin = path.join(ASSETS, 'motion_verify_live_empty.bin');
+  check('M5 前置：已重新进入 live', empty.state === 'live', `state=${empty.state}`);
   check('0 帧导出不产生 0 字节 bin', !fs.existsSync(emptyBin), empty.note);
-  check('0 帧导出有提示', empty.note.includes('没有录到') || empty.note.length > 0, empty.note);
+  check('0 帧导出有明确提示', empty.note.includes('没有录到'), empty.note);
 
   // ---------------------------------------------------------------- 6. 退出恢复
   console.log('\n== 6. 退出后恢复 ==');

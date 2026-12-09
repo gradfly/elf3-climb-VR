@@ -25,12 +25,24 @@ from .squat_mdp import _term, _zeros, traj_pitch_err, traj_ref_err
 
 # ---------------------------------------------------------------- 水平位置
 def base_xy_err(env, action_name: str = "joint_pos") -> torch.Tensor:
-    """基座水平位置 - 参考水平位置 [B,2]（米）。"""
+    """基座水平位移 - 参考水平位移 [B,2]（米），两者都相对各自出生点。
+
+    2026-12-09 实测坑：`_root_pos()` 是**世界坐标**，mjlab 的
+    `reset_root_state_uniform` 会把每个并行环境放到 `init_pos + env_origins[i]`
+    的网格上；而参考表 xy 是单条轨迹的世界坐标。直接相减会得到 |env_origins|≈5 m
+    的固定偏差，所有环境第 0 帧就被 `traj_xy_far` 判死，训练学不到东西。
+    正确做法：减去 env_origins，把世界坐标换成「离本环境出生点的位移」，
+    再与参考的「离参考起点位移」比较（参考表 xy 已平移到起点为 (0,0)）。
+    """
     t = _term(env, action_name)
     xy = t.ref_base_xy
     if xy is None:
         return torch.zeros(env.num_envs, 2, device=env.device)
-    return _root_pos(env)[:, :2] - xy
+    root_xy = _root_pos(env)[:, :2]
+    origins = getattr(getattr(env, "scene", None), "env_origins", None)
+    if origins is not None:
+        root_xy = root_xy - origins[:, :2]
+    return root_xy - xy
 
 
 def xy_track(env, action_name: str = "joint_pos", sigma: float = 0.10) -> torch.Tensor:

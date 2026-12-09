@@ -32,7 +32,7 @@ elf3-climb-VR/
 │       #   （elf3_play.py / view_mujoco.py / climb_stairs.py / e2e_depth_policy.py）
 ├── web/                          # WebXR 网页端（VR 沉浸式体验）
 │   ├── index.html
-│   ├── js/  (main.js / mjscene.js / vrnav.js / xr.js / xrpanel.js / motion.js)
+│   ├── js/  (main.js / mjscene.js / vrnav.js / xr.js / xrpanel.js / motion.js / body.js / retarget.js / live.js)
 │   ├── vendor/  (mujoco.wasm / three.module.js)
 │   ├── assets/  (elf3.xml / 地形 scene_bx.xml + scene_crab.xml / 回放 motion_*.bin|json)
 │   ├── tools/  (verify.mjs 自检 / bake_*.py 烘焙 / 证书生成)
@@ -80,6 +80,10 @@ run_sim.bat onnx stairs
   (`?motion=showcase`：贴地爬行 → 起立 → 高跳 → 走正步 → 敬礼，1909 帧 / 38.2 s，
   `web/tools/bake_showcase.py` 拼接，详见 `web/README.md`)。
 - 自检验证：`node tools/verify.mjs http://localhost:8080/`（含五段连贯表演专项）。
+- **实时模仿（需 PICO 体感追踪器）**：VR 模式里读全身骨架让机器人实时模仿你的动作，并可录制导出成
+  `motion_<name>.bin/.json` 立即回放。硬件 = PICO 4 Ultra + 双手柄 + 追踪器 ×3（**2 脚踝 + 1 腰**，
+  「2 手腕 + 1 腰」不可行）。入口 `#panel` 底部「实时镜像」或 `?live=1` / `?pose=wave`（桌面合成骨架），
+  详见 `docs/webxr_live_mirror.md`。
 - VR 手柄面键：左手 **X = 单人**、**Y = 矩阵 8×12**（等价点菜单里的两个场景按钮）；
   右手 **A = 上一段回放**、**B = 下一段回放**（回放下拉前后循环）。按下沿触发 + 短震动，
   动作统一走 `#panel` 的 DOM `change` 事件，桌面 HUD / 头显贴图面板同步刷新

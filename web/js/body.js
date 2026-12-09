@@ -527,8 +527,17 @@ export class BodyCalibrator {
  */
 export class FixtureBodySource extends BodySource {
   static async load(assetsBase, name) {
-    const meta = await (await fetch(`${assetsBase}live_${name}.json`)).json();
-    const buf = await (await fetch(`${assetsBase}${meta.bin}`)).arrayBuffer();
+    const mres = await fetch(`${assetsBase}live_${name}.json`);
+    if (!mres.ok) throw new Error(`live_${name}.json HTTP ${mres.status}`);
+    const meta = await mres.json();
+    // ⚠️ bin 的 URL 必须带查询串，否则本机会拿到 204 + 0 字节：
+    // 实测 live_wave.bin → status=204 / arrayBuffer=0，而 live_wave.bin?x=1 → 200 / 192000 B
+    // （motion_crab.bin 同样被吞）。motion.js 早就靠 `?v=<version>` 绕开了同一个问题，
+    // 这里照做。fixture 每次进实时镜像只取一次，带版本串也顺便防了陈旧缓存。
+    const ver = `${meta.nframes}-${meta.jointStride || 8}`;
+    const res = await fetch(`${assetsBase}${meta.bin}?v=${encodeURIComponent(ver)}`);
+    if (!res.ok) throw new Error(`${meta.bin} HTTP ${res.status}`);
+    const buf = await res.arrayBuffer();
     const frames = new Float32Array(buf);
     const stride = meta.jointStride || 8;
     if (frames.length !== meta.nframes * N_CANON * stride) {
