@@ -17,6 +17,8 @@
 
 每次导出会同时写一份同名 `.json` 契约文件：观测项拼接顺序与总维度、
 动作语义、参考表路径/帧数/控制周期、数值对拍结果。真机侧按它拼观测。
+`--squat` 任务还会自动补写部署侧必需的 12 键 ONNX metadata（从 vendor 已验证
+的 squat_down.onnx 取硬件参数，观测布局按本次 cfg 生成），无需再手工 stamp。
 
 ⚠️ 导出的 ONNX **输出是 29 维残差动作，不是关节目标**。
    蹲起/保持任务必须自己复现 `q_target = q_ref + scale * clip(a)`，
@@ -351,6 +353,80 @@ def _verify(out: Path, obs_dim, runner, device: str) -> dict:
         return {"verified": False, "reason": f"对拍异常：{e!r}"}
 
 
+# ---------------------------------------------------------------- 部署 metadata
+# 部署侧 mods/com.bxi.squat_actions/squat_residual_policy.py 构造期就要读 12 键
+# metadata（joint_names / default / kp / kd / action_scale / observation_*），
+# 缺任何一个都直接 ValueError。runner 与 torch 两条导出路径都不带 metadata，必须补写。
+#
+# ⚠️ 硬件参数必须从 vendor 里已验证的 ONNX 模板复制，不能用 robot_cfg.py 的常量生成：
+#    metadata 的 default_joint_pos 踝关节是 -0.3（部署基准，与 squat_ref_v1 一致），
+#    而 robot_cfg.DEFAULT_JOINT_POS 是 0.0（训练 reset 基准），两者不是同一个量。
+#    模板指向 squat_down.onnx（不会被重导覆盖）；只取硬件键，观测键按本次导出动态生成。
+DEPLOY_META_TEMPLATE = (
+    REPO / "sim/vendor/bxi_controller_ros2/src/bxi_example_py_elf3/mods/"
+    "com.bxi.squat_actions/assets/squat_down.onnx"
+)
+# 从模板复制的硬件键（值必须与已验证的部署资产逐字节一致）
+META_HARDWARE_KEYS = (
+    "joint_names", "default_joint_pos", "joint_stiffness", "joint_damping",
+    "action_scale", "command_names", "run_path",
+)
+# 与部署侧 squat_residual_policy.py 的 _TERM_SIZES 保持一致
+OBS_TERM_SIZES = {
+    "base_lin_vel": 3, "base_ang_vel": 3, "projected_gravity": 3,
+    "joint_pos": 31, "joint_vel": 31, "actions": 29,
+    "traj_joint_err": 29, "traj_height_err": 1, "traj_progress": 2,
+}
+
+
+def _stamp_deploy_metadata(out: Path, obs_terms: list[str], mode: str) -> None:
+    """把部署侧需要的 12 键 metadata 写进蹲起 ONNX（只补元数据，图本身不动）。"""
+    try:
+        import onnx
+    except ImportError as e:
+        raise RuntimeError("蹲起 ONNX 必须带 metadata，但缺 onnx 库：.venv/bin/pip install onnx") from e
+    if not DEPLOY_META_TEMPLATE.exists():
+        raise RuntimeError(f"metadata 模板不存在：{DEPLOY_META_TEMPLATE}")
+    if not obs_terms:
+        raise RuntimeError("拿不到 actor 观测顺序，无法写 metadata；"
+                           "检查 env_cfg.observations['actor'].terms")
+    unknown = [t for t in obs_terms if t not in OBS_TERM_SIZES]
+    if unknown:
+        raise RuntimeError(f"观测项不在部署侧 _TERM_SIZES 里：{unknown}")
+
+    tpl = {p.key: p.value for p in onnx.load(str(DEPLOY_META_TEMPLATE)).metadata_props}
+    missing = [k for k in META_HARDWARE_KEYS if k not in tpl]
+    if missing:
+        raise RuntimeError(f"metadata 模板缺键：{missing}")
+
+    # 观测相关 5 键按本次训练的实际观测项生成（hold 重训后是 6 项 126 维，
+    # down/up 仍是 9 项 132 维），不再依赖模板里的旧观测布局。
+    n = len(obs_terms)
+    md = {k: tpl[k] for k in META_HARDWARE_KEYS}
+    md.update({
+        "observation_names": ",".join(obs_terms),
+        "observation_terms_clip": ",".join(["-inf;inf"] * n),
+        "observation_terms_flatten_history_dim": ",".join(["1.000"] * n),
+        "observation_terms_history_length": ",".join(["0.000"] * n),
+        "observation_terms_scale": ",".join(["1.000"] * n),
+    })
+
+    model = onnx.load(str(out))
+    inp = model.graph.input[0]
+    dims = [d.dim_value for d in inp.type.tensor_type.shape.dim]
+    expect = sum(OBS_TERM_SIZES[t] for t in obs_terms)
+    if inp.name != "obs" or len(dims) != 2 or dims[1] != expect:
+        raise RuntimeError(f"ONNX 输入 {inp.name} {dims} 与观测项 {obs_terms} "
+                           f"(期望 {expect} 维) 不匹配")
+    model.ClearField("metadata_props")
+    for k, v in md.items():
+        p = model.metadata_props.add()
+        p.key = k
+        p.value = v
+    onnx.save(model, str(out))
+    print(f"[OK] 写入部署 metadata：{len(md)} 键，观测 {n} 项 ({mode})")
+
+
 def _write_contract(out: Path, task: str, ckpt, obs_dim, obs_terms,
                     engine: str, squat, verify: dict) -> Path:
     d = {
@@ -468,6 +544,15 @@ def main() -> int:
         print(f"[ERR] 导出后没找到 {out}", file=sys.stderr)
         return 2
     print(f"[OK] 导出 {out} ({out.stat().st_size / 1024:.1f} KB)，engine={engine}")
+
+    # 蹲起/保持任务：runner/torch 导出都不带 metadata，补写部署侧必需的 12 键。
+    # 必须在对拍前做，保证对拍的就是最终交付文件。
+    if squat:
+        try:
+            _stamp_deploy_metadata(out, obs_terms, squat["mode"])
+        except Exception as e:                                  # noqa: BLE001
+            print(f"[ERR] 部署 metadata 写入失败：{e}", file=sys.stderr)
+            return 6
 
     verify = {"verified": None, "reason": "--skip-verify"}
     if not args.skip_verify:
