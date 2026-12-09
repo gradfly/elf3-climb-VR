@@ -1,0 +1,70 @@
+schema: 1
+id: com.bxi.crawl_omni_actions
+name: OmniRetarget 爬行（站→趴→爬→站）
+version: 1.0.0
+api: ">=4,<5"
+enable: true
+entrypoint: plugin:create_mod
+visibility: public
+requires:
+  - id: com.bxi.basic_actions
+    version: ">=1,<2"
+conflicts: []
+python_exports: []
+runtime_requirements:
+  python: []
+  ros: []
+  system: []
+
+events:
+  crawl_omni_start:
+    slot: btn_10
+    value: 7          # 避开 squat 3/4、applause 5、hello 6、lie_down 8
+
+states:
+  crawl_omni_stand2crawl:
+    manifest:
+      label: 站立转爬行
+      priority: 900
+      group: Advanced
+      icon: arrow_downward
+      confirm: true
+      confirm_message: 请确认周围1米无障碍，首次务必上吊架
+  crawl_omni_crawl:
+    manifest:
+      label: Omni 爬行
+      priority: 890
+      group: Advanced
+      icon: accessibility
+      confirm: true
+      confirm_message: 爬行中仅允许零力矩安全打断
+  crawl_omni_crawl2stand:
+    manifest:
+      label: 爬行转站立
+      priority: 880
+      group: Advanced
+      icon: arrow_upward
+      confirm: true
+      confirm_message: 请确认周围1米无障碍
+
+routes:
+  # 入口：从走路态进站立转趴姿
+  - from: com.bxi.basic_actions/normal
+    event: crawl_omni_start
+    to: crawl_omni_stand2crawl
+    transition: soft_switch
+
+  # 三态都保留 btn_2 零力矩安全强制打断
+  - from: crawl_omni_stand2crawl
+    event: com.bxi.basic_actions/zero_torque
+    to: com.bxi.basic_actions/zero_torque
+  - from: crawl_omni_crawl
+    event: com.bxi.basic_actions/zero_torque
+    to: com.bxi.basic_actions/zero_torque
+  - from: crawl_omni_crawl2stand
+    event: com.bxi.basic_actions/zero_torque
+    to: com.bxi.basic_actions/zero_torque
+
+# 说明：stand2crawl→crawl→crawl2stand→normal 是代码驱动（state.py 的 finish_state），
+# 不写成 route（mod.yaml 的 route 字段不支持完成事件）。
+# IMU 失联保护由 daemon force=True 直接切状态，绕过 routes，任何态都能打断。

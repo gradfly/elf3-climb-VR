@@ -47,6 +47,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 REF_TABLE = REPO / "train/assets/ref_tables/squat_ref_v1.npz"
+CRAWL_OMNI_REF_TABLE = REPO / "train/assets/ref_tables/crawl_omni_ref_v1.npz"
 
 # mode -> (任务 ID, 实验目录, 参考表 key, 冻结帧)
 # 与 scripts/export_squat_video.py 的 MODES 保持一致，别改出两份不同的映射。
@@ -55,6 +56,14 @@ SQUAT_MODES = {
     "up":         ("Elf3-Squat-Up-Play",     "elf3_squat_up",          "up",   None),
     "hold-squat": ("Elf3-Squat-Hold-Play",   "elf3_squat_hold_squat",  "down", -1),
     "hold-stand": ("Elf3-Stand-Hold-Play",   "elf3_squat_hold_stand",  "down", 0),
+}
+
+# OmniRetarget 爬行三段（独立任务）：mode -> (任务 ID, 实验目录, 参考表 key, 冻结帧)
+# 三段都无冻结帧（1 s 冻结尾已烘焙进参考表）。
+CRAWL_OMNI_MODES = {
+    "stand2crawl": ("Elf3-Crawl-Omni-Stand2Crawl-Play", "elf3_crawl_omni_stand2crawl", "stand2crawl", None),
+    "crawl":       ("Elf3-Crawl-Omni-Crawl-Play",       "elf3_crawl_omni_crawl",       "crawl",       None),
+    "crawl2stand": ("Elf3-Crawl-Omni-Crawl2Stand-Play", "elf3_crawl_omni_crawl2stand", "crawl2stand", None),
 }
 
 ACTOR_OBS_TERMS_NOTE = (
@@ -92,19 +101,26 @@ def _latest_checkpoint(exp: str) -> str:
     raise FileNotFoundError(f"{root} 下没有完好的 model_*.pt（>4096 B）")
 
 
-def _ref_info(key: str, freeze):
-    """从烘焙表读出时长/帧数，避免契约里写死数字。"""
+def _ref_info(key: str, freeze, table=None):
+    """从烘焙表读出时长/帧数，避免契约里写死数字。
+
+    `table` 默认蹲起表；Omni 爬行传入 crawl_omni_ref_v1.npz。
+    """
     import numpy as np
 
-    with np.load(REF_TABLE, allow_pickle=True) as d:
+    table = Path(table) if table is not None else REF_TABLE
+    with np.load(table, allow_pickle=True) as d:
         z = d[f"{key}/z"]
         T = int(d[f"{key}/q"].shape[0])
         dt = float(d[f"{key}/dt"])
         z0, z1 = float(z[0]), float(z[-1])
         f = None if freeze is None else int(freeze) % T
         z_hold = round(float(z[f]), 4) if f is not None else None
+        xy = d[f"{key}/xy"] if f"{key}/xy" in d else None
+        x0, x1 = ((round(float(xy[0, 0]), 4), round(float(xy[-1, 0]), 4))
+                  if xy is not None else (None, None))
     return {
-        "table": str(REF_TABLE.relative_to(REPO)).replace("\\", "/"),
+        "table": str(table.relative_to(REPO)).replace("\\", "/"),
         "traj_key": key,
         "frames": T,
         "dt": dt,
@@ -114,6 +130,9 @@ def _ref_info(key: str, freeze):
         "z_end": round(z1, 4),
         # 冻结任务真正要保持的高度是这一帧，不是 z_end（末帧是极限蹲 0.523）
         "z_frozen": z_hold,
+        # 爬行段有水平位移；蹲起表为 None（原地动作）
+        "x_start": x0,
+        "x_end": x1,
     }
 
 
@@ -125,9 +144,17 @@ def _resolve(args):
         ckpt = args.checkpoint or _latest_checkpoint(exp)
         return task, out, ckpt, {"mode": args.squat, "exp": exp,
                                  "ref": _ref_info(key, freeze)}
+    if args.crawl_omni:
+        task, exp, key, freeze = CRAWL_OMNI_MODES[args.crawl_omni]
+        out = (Path(args.out) if args.out
+               else REPO / "logs/export" / f"crawl_omni_{args.crawl_omni}.onnx")
+        ckpt = args.checkpoint or _latest_checkpoint(exp)
+        return task, out, ckpt, {"mode": f"crawl_omni_{args.crawl_omni}",
+                                 "exp": exp, "crawl_omni": True,
+                                 "ref": _ref_info(key, freeze, CRAWL_OMNI_REF_TABLE)}
     out = Path(args.out) if args.out else REPO / "logs/export/elf3_crab_policy.onnx"
     if not args.checkpoint:
-        raise ValueError("非 --squat 模式必须给 --checkpoint（或用 --squat <mode> 自动找）")
+        raise ValueError("非 --squat/--crawl-omni 模式必须给 --checkpoint")
     return args.task, out, args.checkpoint, None
 
 
@@ -376,6 +403,8 @@ OBS_TERM_SIZES = {
     "base_lin_vel": 3, "base_ang_vel": 3, "projected_gravity": 3,
     "joint_pos": 31, "joint_vel": 31, "actions": 29,
     "traj_joint_err": 29, "traj_height_err": 1, "traj_progress": 2,
+    # Omni 爬行新增：基座水平位置误差 [B,2]（蹲起/保持任务不用）
+    "traj_xy_err": 2,
 }
 
 
@@ -428,7 +457,7 @@ def _stamp_deploy_metadata(out: Path, obs_terms: list[str], mode: str) -> None:
 
 
 def _write_contract(out: Path, task: str, ckpt, obs_dim, obs_terms,
-                    engine: str, squat, verify: dict) -> Path:
+                    engine: str, squat, verify: dict, crawl_omni=None) -> Path:
     d = {
         "task": task,
         "checkpoint": str(ckpt),
@@ -440,7 +469,28 @@ def _write_contract(out: Path, task: str, ckpt, obs_dim, obs_terms,
         "action_dim": 29,
         "verify": verify,
     }
-    if squat:
+    if crawl_omni is not None:
+        d["action_semantics"] = (
+            "ONNX 输出是 29 维**残差**，不是关节角。"
+            "部署侧：raw = clip(a, -clip_rad/scale, +clip_rad/scale) * residual_scale; "
+            "q_target = q_ref(frame) + ACTION_SCALE_MAP * raw。"
+            "clip_rad：腿 0.40 / 腰 0.20 / 臂 0.45 rad（趴姿靠手撑起，臂余量必须放大），"
+            "顺序与 ACTION_SCALE_MAP 一致")
+        d["reference"] = crawl_omni["ref"]
+        d["control_dt"] = crawl_omni["ref"]["dt"]
+        d["deploy_notes"] = [
+            "三段状态机：stand2crawl -> crawl -> crawl2stand -> normal（走路），"
+            "段间帧计数清零、段间 x 已在参考表对齐",
+            "每 20 ms 推进 1 帧，到 frames-1 停止推进；1 s 冻结尾已烘焙进参考表",
+            "观测 134 维 = squat 的 132 维 + traj_xy_err(2)；"
+            "拼接顺序必须按 observation_names metadata",
+            "真机无 odom 时 traj_xy_err / base_lin_vel / traj_height_err 先填 0；"
+            "若长回合漂移 > 0.5 m 需补 odom 或重训",
+            "触发摔倒不要 reset：冻结当前关节目标 + 阻尼下电（zero_torque, force=True）",
+            "真机首跑 gain_scale=1.0（勿 0.3：策略在训练增益下学，降增益是分布外）",
+        ]
+        d["observation_dim"] = 134
+    elif squat:
         d["action_semantics"] = (
             "ONNX 输出是 29 维**残差**，不是关节角。"
             "部署侧：raw = clip(a, -clip_rad/scale, +clip_rad/scale) * residual_scale; "
@@ -470,6 +520,8 @@ def main() -> int:
     ap.add_argument("--task", default="Elf3-Crab-Stairs", help="任务 ID")
     ap.add_argument("--squat", choices=sorted(SQUAT_MODES), default=None,
                     help="蹲起/保持任务快捷方式（自动找最新 checkpoint）")
+    ap.add_argument("--crawl-omni", choices=sorted(CRAWL_OMNI_MODES), default=None,
+                    help="OmniRetarget 爬行三段快捷方式（自动找最新 checkpoint）")
     ap.add_argument("--checkpoint", default=None, help="model_XXXX.pt")
     ap.add_argument("--out", default=None, help="输出 .onnx 路径")
     ap.add_argument("--device", default="cpu")
@@ -545,11 +597,12 @@ def main() -> int:
         return 2
     print(f"[OK] 导出 {out} ({out.stat().st_size / 1024:.1f} KB)，engine={engine}")
 
-    # 蹲起/保持任务：runner/torch 导出都不带 metadata，补写部署侧必需的 12 键。
-    # 必须在对拍前做，保证对拍的就是最终交付文件。
-    if squat:
+    # 蹲起/保持 / Omni 爬行任务：runner/torch 导出都不带 metadata，
+    # 补写部署侧必需的 12 键。必须在对拍前做，保证对拍的就是最终交付文件。
+    if squat or args.crawl_omni:
         try:
-            _stamp_deploy_metadata(out, obs_terms, squat["mode"])
+            _stamp_deploy_metadata(out, obs_terms, (squat or {}).get("mode")
+                                   or f"crawl_omni_{args.crawl_omni}")
         except Exception as e:                                  # noqa: BLE001
             print(f"[ERR] 部署 metadata 写入失败：{e}", file=sys.stderr)
             return 6
@@ -563,11 +616,19 @@ def main() -> int:
                   f"确认是误报可加 --skip-verify", file=sys.stderr)
             return 5
 
+    # _resolve 在 crawl-omni 模式下把信息放在 squat 同名返回槽里（带 crawl_omni 标记）
+    crawl_omni = squat if (squat and squat.get("crawl_omni")) else None
     if not args.no_contract:
-        cj = _write_contract(out, task, ckpt, obs_dim, obs_terms, engine, squat, verify)
+        cj = _write_contract(out, task, ckpt, obs_dim, obs_terms, engine,
+                             None if crawl_omni else squat, verify,
+                             crawl_omni=crawl_omni)
         print(f"[OK] 观测契约：{cj}")
-    print("[next] 真机侧按契约拼观测；蹲起任务还要复现参考帧计数器与"
-          " q_target = q_ref + scale * clip(a)，见 docs/squat_rl_training.md §7")
+    if crawl_omni:
+        print("[next] 按契约拼 134 维观测（含 traj_xy_err），三段状态机与"
+              " 20 ms 帧计数见 docs/crawl_omni_hw_deploy.md")
+    else:
+        print("[next] 真机侧按契约拼观测；蹲起任务还要复现参考帧计数器与"
+              " q_target = q_ref + scale * clip(a)，见 docs/squat_rl_training.md §7")
     return 0
 
 

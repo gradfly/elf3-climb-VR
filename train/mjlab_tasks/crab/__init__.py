@@ -10,6 +10,8 @@
   - Elf3-Squat-Down / -Up      蹲下 / 起立（时间轴跟踪 + 残差）
   - Elf3-Squat-Hold            极限蹲保持（参考帧冻结，20 s 全程保持）
   - Elf3-Stand-Hold            站姿保持
+  - Elf3-Crawl-Omni-{Stand2Crawl,Crawl,Crawl2Stand}
+                               OmniRetarget 爬行三段（独立任务，参考表 crawl_omni_ref_v1.npz）
 """
 from __future__ import annotations
 
@@ -18,7 +20,11 @@ from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
 
 from .env_cfg import crab_env_cfg
 from .env_cfg_residual import crab_residual_env_cfg
-from .rl_cfg import elf3_crab_ppo_runner_cfg, elf3_squat_ppo_runner_cfg
+from .rl_cfg import (
+    elf3_crab_ppo_runner_cfg,
+    elf3_crawl_omni_ppo_runner_cfg,
+    elf3_squat_ppo_runner_cfg,
+)
 from .squat_env_cfg import squat_env_cfg
 from .warn_overflow import install as _install_warn_overflow
 
@@ -105,3 +111,35 @@ try:
 except Exception as _e:                                   # noqa: BLE001
     print(f"[hold][ERR] 保持任务注册失败，本次不注册 Elf3-*-Hold：{_e!r}")
     print("[hold][ERR] 同样依赖 train/assets/ref_tables/squat_ref_v1.npz")
+
+# ---- OmniRetarget 爬行三段（独立任务，见 crawl_omni_env_cfg.py）----
+# 参考表由 LAFAN1 crawl → OmniRetarget 重定向 → 烘焙得到：
+#     python scripts/build_crawl_omni_parts.py
+#     python train/assets/build_crawl_omni_ref.py
+# 依赖缺失只跳过本组任务，不影响上面的爬楼 / 蹲起 / 保持任务。
+try:
+    from .crawl_omni_env_cfg import crawl_omni_env_cfg
+
+    for _which, _tag in (
+        ("stand2crawl", "Stand2Crawl"),
+        ("crawl", "Crawl"),
+        ("crawl2stand", "Crawl2Stand"),
+    ):
+        _co_cfg = crawl_omni_env_cfg(which=_which, play=False)
+        _co_play = crawl_omni_env_cfg(which=_which, play=True)
+        _co_rl = elf3_crawl_omni_ppo_runner_cfg(_which)
+        for _suffix in ("", "-Play"):
+            register_mjlab_task(
+                task_id=f"Elf3-Crawl-Omni-{_tag}{_suffix}",
+                env_cfg=_co_cfg,
+                play_env_cfg=_co_play,
+                rl_cfg=_co_rl,
+                runner_cls=VelocityOnPolicyRunner,
+            )
+        print(f"[crawl-omni] 已注册 Elf3-Crawl-Omni-{_tag} / -Play")
+except Exception as _e:                                   # noqa: BLE001
+    print(f"[crawl-omni][ERR] 注册失败，本次不注册 Elf3-Crawl-Omni-*：{_e!r}")
+    print("[crawl-omni][ERR] 最常见原因：train/assets/ref_tables/crawl_omni_ref_v1.npz 缺失，"
+          "\n                   补救：先跑 OmniRetarget 得到 source npz，再 "
+          "python scripts/build_crawl_omni_parts.py && "
+          "python train/assets/build_crawl_omni_ref.py")

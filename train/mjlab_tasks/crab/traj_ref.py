@@ -1,8 +1,11 @@
-"""蹲下 / 起立参考轨迹的加载与缓存。
+"""参考轨迹的加载与缓存（蹲起 / 趴姿 / Omni 爬行共用）。
 
-只读 `train/assets/ref_tables/squat_ref_v1.npz`（由 `train/assets/build_squat_ref.py`
-烘焙），里面已经是「29 个可控关节 + 基线高度 + 躯干朝向」的成品，不需要在训练侧
-再解析 38 维 qpos（那一步最容易出现关节错位，见烘焙脚本的说明）。
+只读 `train/assets/ref_tables/*.npz`（由对应的 build_*_ref.py 烘焙），里面已经是
+「29 个可控关节 + 基座高度 + 躯干朝向」的成品，不需要在训练侧再解析 38 维 qpos
+（那一步最容易出现关节错位，见烘焙脚本的说明）。
+
+`xy` 是可选字段：趴姿/爬行表有（基座水平位置 [T,2]，用于水平位置跟踪），
+蹲起表没有（原地动作），此时为 None —— 老表零改动继续可用。
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ class TrajRef:
     names: list[str]
     dt: float
     meta: dict
+    xy: torch.Tensor | None = None   # [T, 2] 基座水平位置；蹲起表无此键时为 None
 
     @property
     def T(self) -> int:
@@ -53,6 +57,8 @@ def load_traj(path: str, key: str, device: torch.device | str = "cpu") -> TrajRe
         names=names,
         dt=float(d[f"{key}/dt"]),
         meta=dict(d[f"{key}/meta"].item()) if f"{key}/meta" in d else {},
+        xy=(torch.as_tensor(np.asarray(d[f"{key}/xy"], dtype=np.float32), device=device)
+            if f"{key}/xy" in d else None),
     )
     _CACHE[ck] = traj
     return traj

@@ -20,6 +20,7 @@ import { VRNav } from './vrnav.js';
 import { MotionPlayer, MOTION_PREFETCH } from './motion.js';
 import { XRControls } from './xr.js';
 import { XRPanel } from './xrpanel.js';
+import { LiveDriver, postLog } from './live.js';
 
 // ---------------------------------------------------------------- 配置
 const CFG = {
@@ -237,6 +238,7 @@ function makeSkyTexture() {
 
 // ---------------------------------------------------------------- 全局状态
 let renderer, scene, camera, controls, stage, mjScene, vrNav, xr, xrPanel, mujoco, model, data;
+let live = null;           // 实时镜像驱动（LiveDriver），未开启时 tick 不参与主循环
 let simulating = false, physicsAcc = 0, timestep = CFG.defaultTimestep;
 let fpsAcc = 0, fpsFrames = 0, fps = 0;
 let standQpos = null; // 落地对齐后的静止站立姿态（复位用）
@@ -255,6 +257,7 @@ let lastWrittenTime = NaN;    // 上次真正写进 data.qpos 的回放时刻（
 let needSync = true;          // 一次性重算请求（复位姿态 / 换回放 / 切开关）
 let boundsAcc = 0;            // robotBounds 的节流累加器（VR 里降到 15 Hz）
 let motionReqId = 0;          // 换回放的请求序号：连点下拉时防「后发先至」
+let livePending = null;       // ?live=1 但还没进 VR：预约在 xr.onEnter 里启动
 let lastFrameTime = 0;        // 上一个 animation-frame 回调的 timestamp（ms），0 = 需重新锚定
 let dtSmooth = 1 / 72;        // 平滑帧间隔。只给「跟随 / 阻尼」用；播放时间必须用原始 dt，
                               // 否则持续掉帧时会被 EMA 永久性拖慢
@@ -330,6 +333,7 @@ const VIEWS = {
 };
 
 function applyView(name) {
+  if (live?.active) return;   // stage 已锁定，改机位会破坏 1:1 平移基准
   const v = VIEWS[name];
   if (!v) return;
   // VR 沉浸会话里相机就是头显姿态、每帧被覆盖，不能用它改视角。
@@ -500,6 +504,7 @@ async function boot() {
     : '单人'}`);
 
   await applyMotionFromQuery();     // 默认不开回放；URL 带 ?motion=… 时自动进入
+  await applyLiveFromQuery();       // ?live=1 / ?probe=1 / ?pose=xxx（桌面 fixture 可立即启动）
 
   renderer.shadowMap.needsUpdate = true;
   renderer.setAnimationLoop(frame);
@@ -509,6 +514,9 @@ async function boot() {
     THREE, renderer, scene, camera, controls, stage, mjScene, vrNav, xr, xrPanel,
     mujoco, model, data, applyView, setMotion, restoreStandPose,
     setSceneMode, setTerrain, applyMotionView, uiMode: applyUiMode,
+    // 实时镜像：__elf.live.metrics() / __elf.startLive({fixture:'wave'}) / __elf.stopLive()
+    live, startLive, stopLive, liveOptionsFromQuery,
+    liveMetrics: () => (live ? live.metrics() : null),
     // 面键动作（自检 / 调试用）：__elf.vrFaceButton('left', 4) 等价于按左手 X
     vrFaceButton: handleFaceButton, cycleMotion, selectSceneMode,
     stats: () => mjScene && mjScene.stats,
@@ -759,6 +767,14 @@ function applyMotionView() {
 function setSceneMode(mode, { silent = false, keepView = false } = {}) {
   if (!mjScene) return;
   const m = mode === 'single' ? 'single' : 'matrix';
+  if (live?.active && m === 'matrix') {
+    toast('实时镜像期间强制单人场景；先关闭实时镜像再切矩阵');
+    for (const el of document.querySelectorAll('input[name="opt-scene"]')) {
+      el.checked = el.value === 'single';
+      el.closest('label')?.classList.toggle('on', el.checked);
+    }
+    return null;
+  }
   sceneMode = m;
   // XR 里一律不动机位：桌面相机每帧被头显位姿覆盖，applyView 只会污染
   // OrbitControls 的球坐标（退出后桌面会停在一个莫名其妙的角度）。
@@ -876,6 +892,12 @@ function showcaseSequenceNote(motion, s) {
  * 回放与本地 mj_step 物理互斥：开回放会自动关掉物理开关。
  */
 async function setMotion(name, { hideStairs = true } = {}) {
+  if (live?.active && name && name !== 'off') {
+    toast('实时镜像进行中，请先关闭「实时镜像」再切换回放');
+    const msel = $('opt-motion');
+    if (msel) msel.value = motionName;   // 恢复下拉真值，别留一个选不中的值
+    return null;
+  }
   const req = ++motionReqId;    // 连点下拉时，只有最后一次的结果能落地
   const sel = $('opt-motion');
   // 下拉里只列当前提供的几段；用 URL / __elf 传了列表外的名字（如 squat_down）时
@@ -1152,8 +1174,23 @@ function setupXR() {
         + ` · 场景 ${sceneMode === 'matrix' ? `矩阵 ${GRID.rows}×${GRID.cols}` : '单人'}`
         + (XR_SS < 1 ? ` / ${XR_SS}×` : '')
         + (fw && fh ? ` / ${fw}×${fh}` : ''), 5200);
+      // 沉浸态 console 看不见，把会话能力 POST 到 server.mjs 的 /__log 落盘再查
+      postLog({
+        tag: 'xr-enter', id, blend: info.blend, refSpaceType: info.refSpaceType,
+        bodyTracking: info.bodyTracking, enabledFeatures: info.enabledFeatures,
+        ua: navigator.userAgent,
+      });
+      // ?live=1 / ?probe=1 在桌面只是「预约」，进了 VR 会话才真正启动 ——
+      // LiveDriver.enter() 要求 renderer.xr.isPresenting 与 xr.session 都就绪。
+      if (livePending) {
+        const o = livePending;
+        livePending = null;
+        startLive(o);
+      }
     },
     onExit: () => {
+      if (live?.active) live.exit();
+      livePending = null;
       controls.enabled = true;
       // 场景不还原（保留 VR 里的选择），只按当前模式给一个合适的桌面机位。
       exitXRQuality();
@@ -1186,7 +1223,106 @@ function setupXR() {
   // 所以另画一块 CanvasTexture 贴图面板（见 xrpanel.js），控件仍由 #panel 的 DOM 驱动。
   xrPanel = new XRPanel({ THREE, renderer, scene, camera, vrNav, panelEl: $('panel'), xr });
   xrPanel.init();
+
+  // 实时镜像驱动：必须在 xr / vrNav / xrPanel / kinematics / standQpos 都就绪之后建
+  live = createLiveDriver();
 }
+
+/**
+ * 构造 LiveDriver。所有依赖都由 main.js 注入（live.js 不直接 import three / main），
+ * 这样桌面 fixture 与真机 WebXR 走的是同一个驱动，无头自检也能直接调它的方法。
+ */
+function createLiveDriver() {
+  return new LiveDriver({
+    THREE, renderer, scene, camera,
+    model, data, mujoco, mjScene, kinematics, standQpos,
+    assetsBase: CFG.assetsBase,
+    xr, vrNav, xrPanel,
+    log, toast,
+    hooks: {
+      // 96 份 InstancedMesh 每帧同步在 72/90 Hz 下不现实，实时镜像强制单人
+      forceSingle: () => setSceneMode('single', { silent: true, keepView: true }),
+      lockStage: (on) => vrNav && vrNav.lockStage(on),
+      restoreStand: () => restoreStandPose(),
+      onState: () => refreshHudMode(),
+      refreshHud: () => refreshHudMode(),
+    },
+  });
+}
+
+/** URL 参数 → LiveDriver.enter() 的选项。 */
+function liveOptionsFromQuery() {
+  const q = new URLSearchParams(location.search);
+  const fixture = q.get('fixture') || q.get('pose') || null;
+  const dist = Number(q.get('distance'));
+  const maxsec = Number(q.get('maxsec'));
+  return {
+    mirror: q.get('mirror') !== '0',
+    distance: Number.isFinite(dist) && dist > 0 ? Math.min(6, Math.max(0.5, dist)) : 2.6,
+    raw: q.get('raw') !== '0',
+    // 上限压到 300 s：600 s 时 bin 4.3 MB + raw ≈ 25 MB ≈ 29.8 MB，逼近 server.mjs 的
+    // MAX_CAPTURE=32 MB，超了会 413 → 退回浏览器下载（头显里不可靠 = 静默丢数据）。
+    maxSeconds: Number.isFinite(maxsec) && maxsec > 0 ? Math.min(300, maxsec) : 300,
+    fixture,
+    probeOnly: q.get('probe') === '1',
+  };
+}
+
+/**
+ * 启动实时镜像。与回放 / 本地物理互斥：先关掉它们，再交给 LiveDriver。
+ * 桌面 + 真机模式（无 fixture）时 enter() 会自己收回活动标记并提示，
+ * 这里把选项重新挂到 livePending，等进 VR 的 onEnter 再启一次。
+ */
+async function startLive(o) {
+  if (!live) return false;
+  const opts = o || liveOptionsFromQuery();
+  livePending = null;
+  if (motion) await setMotion('off');
+  if (simulating) {
+    const simEl = $('opt-sim');
+    if (simEl) { simEl.checked = false; simEl.dispatchEvent(new Event('change')); }
+  }
+  const ok = await live.enter(opts);
+  if (!ok && !opts.fixture && !renderer.xr.isPresenting) livePending = opts;
+  return ok;
+}
+
+function stopLive() {
+  livePending = null;
+  if (live) live.exit();
+}
+
+/**
+ * URL 入口：
+ *   ?live=1              真机实时模仿（桌面先预约，进 VR 后自动开始）
+ *   ?probe=1             只做能力探测，不驱动机器人
+ *   ?pose=wave           桌面合成骨架 fixture，不需要头显，立即开始
+ *   ?fixture=walk        同上（别名）
+ *   ?mirror=0            关镜像（机器人与用户同向）
+ *   ?distance=2.6        机器人初始离用户的距离（米）
+ *   ?raw=0               不录原始骨架 jsonl
+ *   ?maxsec=60           录制上限（秒）
+ */
+async function applyLiveFromQuery() {
+  const q = new URLSearchParams(location.search);
+  const has = q.get('live') === '1' || q.get('probe') === '1'
+    || !!q.get('fixture') || !!q.get('pose');
+  if (!has) return;
+  const o = liveOptionsFromQuery();
+  const sel = $('opt-live');
+  if (sel) sel.value = o.fixture ? 'fixture' : (o.probeOnly ? 'probe' : 'live');
+  const mir = $('opt-live-mirror');
+  if (mir) mir.checked = o.mirror;
+  if (o.fixture || renderer.xr.isPresenting) {
+    await startLive(o);
+  } else {
+    livePending = o;
+    log('· 实时镜像已预约：点「进入 VR」后自动开始（桌面无头显，可用 ?pose=apose 调参）');
+    const note = $('live-note');
+    if (note) note.textContent = '已预约实时镜像：点「进入 VR」后自动开始；桌面调参用 ?pose=apose';
+  }
+}
+
 
 /**
  * XR 会话期间的界面形态：2D 面板进精简模式（只去说明段落），
@@ -1206,6 +1342,14 @@ function refreshHudMode() {
   const el = $('hud-mode');
   if (!el) return;
   const mode = xr ? xr.active : null;
+  if (live?.active) {
+    const label = {
+      probe: '能力探测', calibrating: '标定中', live: '模仿中',
+      lost: '追踪丢失', error: '不可用', idle: '待启动',
+    }[live.state] || live.state;
+    el.textContent = `实时镜像 · ${label}`;
+    return;
+  }
   if (mode === 'ar') el.textContent = '半透明 VR（透视）';
   else if (mode === 'vr') el.textContent = 'VR 沉浸观看';
   else if (motion) el.textContent = (motion.kind === 'squat' || motion.kind === 'crawl'
@@ -1224,6 +1368,9 @@ function refreshHudMode() {
  * 也不会出现「菜单按钮点了没反应但状态变了」这类两套真值。
  */
 function handleFaceButton(hand, index) {
+  // 实时镜像期间 A/B/X/Y 改由 LiveDriver 接管：
+  //   left X = 重标定 · left Y = 切镜像 · right A = 录制 · right B = 停止并导出
+  if (live?.active && live.handleFaceButton(hand, index)) return true;
   if (hand === 'left') {
     if (index === 4) return selectSceneMode('single');   // X
     if (index === 5) return selectSceneMode('matrix');   // Y
@@ -1236,6 +1383,10 @@ function handleFaceButton(hand, index) {
 
 /** 等价于点菜单里的「单人 / 矩阵 8×12」单选按钮；已是该模式就不重复重建 96 份实例 */
 function selectSceneMode(mode) {
+  if (live?.active && mode === 'matrix') {
+    toast('实时镜像期间强制单人场景');
+    return false;
+  }
   const el = document.querySelector(`input[name="opt-scene"][value="${mode}"]`);
   if (!el) return false;
   if (!el.checked) {
@@ -1248,6 +1399,7 @@ function selectSceneMode(mode) {
 
 /** 回放下拉按当前值前后循环（含「关闭（静止站立）」），到头绕回另一端 */
 function cycleMotion(step) {
+  if (live?.active) { toast('实时镜像期间不能切换回放'); return false; }
   const sel = $('opt-motion');
   if (!sel || sel.options.length < 2) return false;
   const opts = [...sel.options];
@@ -1345,6 +1497,11 @@ function setupUI() {
   // 物理开关
   const simEl = $('opt-sim');
   simEl.addEventListener('change', () => {
+    if (live?.active && simEl.checked) {
+      simEl.checked = false;
+      toast('实时镜像进行中，先关闭「实时镜像」再运行物理');
+      return;
+    }
     simulating = simEl.checked;
     physicsAcc = 0;
     if (simulating && motion) setMotion('off');      // 与回放互斥
@@ -1360,6 +1517,7 @@ function setupUI() {
   });
 
   $('btn-reset-pose').addEventListener('click', () => {
+    if (live?.active) { toast('实时镜像中请用「重新标定」'); return; }
     if (motion) {                                    // 回放中 → 回到视频开头
       motion.restart();
       motion.paused = false;
@@ -1380,11 +1538,43 @@ function setupUI() {
   });
 
   $('btn-reset-stage').addEventListener('click', () => {
+    if (live?.active) { toast('实时镜像期间 stage 已锁定'); return; }
     if (vrNav) vrNav.resetStage();
     toast('世界位置已复位');
   });
 
   $('panel-fold').addEventListener('click', () => $('panel').classList.toggle('folded'));
+
+  // —— 实时镜像（PICO 体感追踪器）——
+  // 控件真值仍留在 #panel 的 DOM 里（头显贴图面板每 1/3 s 读 DOM 重画），
+  // 这里只负责把 change / click 转成 LiveDriver 的方法调用。
+  const liveSel = $('opt-live');
+  liveSel?.addEventListener('change', () => {
+    const v = liveSel.value;
+    if (v === 'off') { stopLive(); refreshHudMode(); return; }
+    if (v === 'fixture') {
+      const qs = new URLSearchParams(location.search);
+      const fx = qs.get('pose') || qs.get('fixture') || 'apose';
+      startLive({ ...liveOptionsFromQuery(), fixture: fx, probeOnly: false });
+    } else {
+      startLive({ ...liveOptionsFromQuery(), fixture: null, probeOnly: v === 'probe' });
+    }
+  });
+  $('opt-live-mirror')?.addEventListener('change', (e) => {
+    if (live?.active) live.setMirror(e.target.checked);
+  });
+  $('btn-live-calib')?.addEventListener('click', () => {
+    if (!live?.active) toast('先开启实时镜像');
+    else live.recalibrate();
+  });
+  $('btn-live-record')?.addEventListener('click', () => {
+    if (!live?.active) { toast('先开启实时镜像'); return; }
+    if (live.recorder) live.stopRecord(); else live.startRecord();
+  });
+  $('btn-live-export')?.addEventListener('click', () => {
+    if (!live?.active) toast('先开启实时镜像');
+    else live.exportNow();
+  });
 
   // HUD 信息
   $('hud-model').textContent =
@@ -1474,7 +1664,7 @@ function xrDiag() {
  * 也算进去，掉帧时会正反馈放大抖动；而且换基准点（进/出 VR、标签页切回来）会吐一个
  * 巨大的 delta。改用绝对 timestamp 求差，进出会话时重新锚定即可。
  */
-function frame(time) {
+function frame(time, xrFrame) {
   const now = (typeof time === 'number' && time > 0) ? time : performance.now();
   let dt = lastFrameTime ? (now - lastFrameTime) / 1000 : 1 / 72;
   lastFrameTime = now;
@@ -1495,7 +1685,22 @@ function frame(time) {
 
   let synced = false;
 
-  if (motion) {
+  if (live && live.active) {
+    // 实时镜像独占 qpos：完全跳过回放 / 物理 / 视角跟随，只由 LiveDriver 写一次
+    // qpos 并同步几何。three 在 XR 帧回调里把 XRFrame 作为第二参传进来
+    // （vendor/three.module.js 的 onAnimationFrameCallback(time, frame)）。
+    // ⚠️ 必须包 try/catch：setAnimationLoop 的回调抛一次异常，three 就再也不会调它，
+    // 头显里表现就是**永久黑屏**（xrPanel.update 那里也是这么熔断的）。
+    // live.tick 是新加的、72/90 Hz、跑在头显里、覆盖最少的路径，不能裸调。
+    try {
+      synced = live.tick(dt, xrFrame);
+    } catch (e) {
+      postLog({ tag: 'live-crash', err: String(e?.stack || e?.message || e) });
+      log(`· 实时镜像异常，已自动关闭：${e?.message ?? e}`);
+      toast('实时镜像异常，已自动关闭', 5000);
+      try { live.exit(); } catch { /* ignore */ }
+    }
+  } else if (motion) {
     // 运动仿真回放：按时间插值写回 qpos → 刷新几何位姿 → 同步 three.js
     motion.advance(dt);
     if (motion.paused !== motionPausedUi) {       // ?once=1 冻结末帧时自动改按钮文字

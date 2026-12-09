@@ -9,7 +9,7 @@
     python launch/verify_squat_sim.py                       # 全流程 DOWN→HOLD→UP（headless）
     python launch/verify_squat_sim.py --policy down         # 只跑下蹲
     python launch/verify_squat_sim.py --policy up           # 只跑起立
-    python launch/verify_squat_sim.py --policy hold         # 只跑蹲底保持
+    python launch/verify_squat_sim.py --policy hold         # 只跑蹲底保持（默认 5 s，--hold-seconds 可调）
     python launch/verify_squat_sim.py --viewer native       # 开原生窗口看
     python launch/verify_squat_sim.py --record --gif out.gif  # 离屏录像 / GIF
 
@@ -124,6 +124,19 @@ def main() -> int:
                     help="躯干倾角摔倒阈值（度）；设 999 可关闭 tilt 摔倒")
     ap.add_argument("--up-trim", type=int, default=0,
                     help="up 提前完成帧数（真机 end_frame_trim 扫参用）：frame>=last-N 即停，输出切走点姿态")
+    ap.add_argument("--hold-seconds", type=float, default=5.0,
+                    help="all/单 hold 模式下保持时长（秒，50 Hz → 步数=秒数/0.02；默认 5 s）")
+    ap.add_argument("--hold-mode", choices=["open_loop", "onnx"], default="open_loop",
+                    help="hold 段保持方式：open_loop=固定参考+kp/kd×8（真机 plugin.py 默认，"
+                         "长期稳定）；onnx=跑 squat_hold.onnx 锁帧（短过渡，会慢发散）。默认 open_loop")
+    ap.add_argument("--down-freeze-seconds", type=float, default=0.0,
+                    help="down 跑完后继续用 down ONNX 末帧保持的秒数（姿态回落过渡）；"
+                         "0=不加（当前真机行为）。用于验证 down→hold 之间是否需要稳定段")
+    ap.add_argument("--blend-frames", type=int, default=0,
+                    help="切换时 dual_running_blend 帧数（默认 0=关闭）。"
+                         "⚠ 实测 down→hold 与 hold→up 两处 0.3s blend 都会抹平蹲姿前倾/"
+                         "打断起立流形导致前翻，必须关闭；设 15 可复现真机旧配置的问题"
+                         "（见 docs/squat_sim_verify.md）")
     ap.add_argument("--segmented", action="store_true",
                     help="all 模式下每段 reset 到源轨迹首帧（旧默认）；"
                          "默认连续——段间保留上一段末态，复现真机状态机切换，量化切换瞬态")
@@ -162,6 +175,13 @@ def main() -> int:
         kp_train = kp_train * args.gain_scale
         kd_train = kd_train * args.gain_scale
     model = build_squat_model(kp_train, kd_train, scale_train, default_train)
+    # open_loop hold 需要把执行器 kp/kd ×8（真机 state.py 的 _OPEN_LOOP_GAIN），
+    # 保存训练原值以便进/出 hold 段时切换，退出后完整还原。
+    GAIN0 = {
+        "g0": model.actuator_gainprm[:, 0].copy(),
+        "b1": model.actuator_biasprm[:, 1].copy(),
+        "b2": model.actuator_biasprm[:, 2].copy(),
+    }
     data = mujoco.MjData(model)
     torso_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
 
@@ -226,10 +246,22 @@ def main() -> int:
             data.qpos[:] = qpos0
             data.qvel[:] = 0.0
             mujoco.mj_forward(model, data)
+        # open_loop hold：进段时执行器 kp/kd ×8（对应真机 _OPEN_LOOP_GAIN），
+        # 固定目标 = 参考表蹲姿末帧 q_ref[123]，不跑 ONNX。
+        hold_open = mode == "hold" and args.hold_mode == "open_loop"
+        if hold_open:
+            model.actuator_gainprm[:, 0] = GAIN0["g0"] * 8.0
+            model.actuator_biasprm[:, 1] = GAIN0["b1"] * 8.0
+            model.actuator_biasprm[:, 2] = GAIN0["b2"] * 8.0
+            print(f"    [hold open_loop] kp/kd ×8，固定目标 = q_ref[{pol.frames-1}]")
+        else:
+            model.actuator_gainprm[:, 0] = GAIN0["g0"]
+            model.actuator_biasprm[:, 1] = GAIN0["b1"]
+            model.actuator_biasprm[:, 2] = GAIN0["b2"]
         mujoco.mj_forward(model, data)
         seg_z0 = float(data.xpos[torso_bid][2])  # 本段起始高度
 
-        n_steps = pol.frames if mode != "hold" else 60  # hold 跑 1.2 s
+        n_steps = pol.frames if mode != "hold" else max(1, round(args.hold_seconds / dt))
         up_trim_stop = (pol.frames - 1 - args.up_trim) if (mode == "up" and args.up_trim > 0) else None
         z_hist, err_hist, sat_hist = [], [], []
         fell_at = None
@@ -238,9 +270,9 @@ def main() -> int:
         # blend_from = 上一段最后下发的 target（freeze）。
         blend_from = None
         blend_frames = 0
-        if continuous and seg_i > 0 and last_target is not None:
+        if continuous and seg_i > 0 and last_target is not None and args.blend_frames > 0:
             blend_from = np.asarray(last_target, dtype=np.float64).copy()
-            blend_frames = 15  # 0.3 s / 0.02 s
+            blend_frames = args.blend_frames
 
         for k in range(n_steps):
             joints = JointStateView(layout, data.qpos[qadr].astype(np.float32),
@@ -251,12 +283,18 @@ def main() -> int:
                 angular_velocity=data.sensordata[gyro_sl].astype(np.float32),
                 command=np.zeros(3, dtype=np.float32),
             )
-            out = pol.step(frame, dt, advance=True)
-            target = np.asarray(out.joints.position, dtype=np.float64).copy()
+            if hold_open:
+                # 真机 open_loop：策略时间轴锁死末帧，下发固定 q_ref，不推 ONNX。
+                # 仍跑一次 step(advance=False) 维持 output 缓冲一致（无副作用）。
+                pol.step(frame, dt, advance=False)
+                target = np.asarray(pol._q_ref[pol.frames - 1], dtype=np.float64).copy()
+            else:
+                out = pol.step(frame, dt, advance=True)
+                target = np.asarray(out.joints.position, dtype=np.float64).copy()
 
             # 观测模式覆盖：step() 内已按 deploy 填 0；train 模式用仿真真值重算 obs 再推一次。
             # 偏移按策略实际布局查（126 维真机对齐版 hold 没有这两项 → 自动跳过）。
-            if args.obs_mode == "train":
+            if args.obs_mode == "train" and not hold_open:
                 _off_lv = pol._obs_offsets.get("base_lin_vel")
                 if _off_lv is not None:
                     pol._obs[0, _off_lv[0]:_off_lv[0] + _off_lv[1]] = data.sensordata[lin_sl]
@@ -283,7 +321,7 @@ def main() -> int:
             # 切换 blend（dual_running_blend 0.3s smootherstep 仿真）：
             # 切换后前 15 帧在「上一段最后 target」与「本策略当帧 target」间插值。
             if blend_frames > 0:
-                t_frac = min(1.0, (k + 1) / 15.0)
+                t_frac = min(1.0, (k + 1) / float(blend_frames))
                 s = t_frac * t_frac * t_frac * (t_frac * (6.0 * t_frac - 15.0) + 10.0)
                 target = blend_from + s * (target - blend_from)
             # <general affine> 执行器内部做 PD：ctrl = q_target。

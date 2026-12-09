@@ -46,22 +46,12 @@ class SquatDownState(MotionReplayState[SquatResidualPolicy]):
             finish_state="com.bxi.squat_actions/squat_hold",
             finish_trigger="squat_down_finished",
             end_frame_trim=0,
-            # down→hold 必须平滑过渡：训练时 down 的 5 s 末帧保持段由**同一个
-            # down 网络**跑 freeze 帧（squat_env_cfg.py:351-357），部署却切到
-            # 独立 hold 网络——两网络残差输出不连续，soft_switch（0.02 s）会
-            # 把目标角突变直接打进电机，机器人切换瞬间突沉（2026-11-19 仿真
-            # 实测）。dual_running_blend 0.3 s 把两侧目标做 smootherstep 插值。
-            # 契约：hold.sample_running_frame(advance=False) 无副作用（已 AST
-            # 校验），down 侧已 clamp 末帧、advance_from 无所谓。
-            end_transition={
-                "profile": "dual_running_blend",
-                "duration": 0.3,
-                "curve": "smootherstep",
-                "sample_from": True,
-                "sample_to": True,
-                "advance_from": False,
-                "advance_to": False,
-            },
+            # down→hold 用默认（无 blend）过渡：hold 是 open_loop 固定 q_ref 末帧，
+            # 与 down 末态的关节目标本来就连续（都是蹲姿 q_ref[123]）。2026-12-09
+            # 本机闭环实测：dual_running_blend 0.3 s 会把 down 末态的腰前倾
+            # （waist_y≈-0.18 rad）插值抹到 0，破坏蹲姿 COM 平衡 → 5 s 内前翻到
+            # tilt 53°；关闭 blend 后同一初始态稳在 26°、裕度 +6 cm。
+            # end_transition=None 即默认 soft_switch，不再做 running blend。
         )
         self._elapsed = 0.0
 
@@ -95,16 +85,10 @@ class SquatUpState(MotionReplayState[SquatResidualPolicy]):
             # （frame 94: z 1.027 / tilt 6.3° / 裕度 +10 cm），从开环 hold 末
             # 态起步则能完整跑满 102 帧——trim=8 是两者通用的安全网。
             end_frame_trim=8,
-            end_transition={
-                "profile": "dual_running_blend",
-                "duration": 0.3,
-                "curve": "smootherstep",
-                "sample_from": True,
-                "sample_to": True,
-                # blend 期间不推进任一侧时间线，避免 up 末帧被推过 / AMP 相位乱跑
-                "advance_from": False,
-                "advance_to": False,
-            },
+            # up→normal 同样用默认（无 blend）过渡。2026-12-09 本机闭环实测：
+            # 保留 dual_running_blend 0.3 s 会在 hold→up 段把起立流形打断（up
+            # 从稳住的蹲姿 tilt 26° 起步，blend 抹掉首帧轨迹偏差后第 50 步摔倒）；
+            # 关闭后同一起始态完成 trim 点 z=1.032 m / tilt 2.9° / 裕度 +6.7 cm。
         )
         self._elapsed = 0.0
 

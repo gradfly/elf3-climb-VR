@@ -109,6 +109,14 @@ hold 的新旧契约（2026-11-19 重训 hold 为 126 维真机对齐版，旧 1
 state.py 的 `_OPEN_LOOP_GAIN` 常量。重训 hold 完成（`docs/squat_hold_retrain.md`）
 并本地验收后，可把 plugin.py 的 `hold_mode` 改回 `"onnx"` 切换对比。
 
+### 切换过渡：两处 blend 已移除（2026-12-09）
+
+`state.py` 里 down→hold 与 up→normal 原先各有一个 0.3 s `dual_running_blend`
+（`end_transition`），**已删除，改用默认 soft_switch**。本机 5 s 闭环实测
+（`docs/squat_transition_verify.md`）：两处 blend 都会抹平蹲姿前倾 / 打断起立流形，
+保留时 up 段第 50 步前翻；关闭后 down→hold(5 s)→up 全程 COM 裕度为正、
+up 站起到 z=1.032 m / tilt 2.9°。hold→up 的 mod.yaml route 本就是 soft_switch，无需改。
+
 ---
 
 ## 3. 启动

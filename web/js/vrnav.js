@@ -58,6 +58,10 @@ export class VRNav {
     this._q = new THREE.Quaternion();
 
     this.recenterRequested = false;
+    // 实时镜像期间锁死 stage（见 lockStage）。面键轮询不受它影响 —— 头显里
+    // A/B/X/Y 要用来录制 / 导出 / 重标定 / 切镜像。
+    this._locked = false;
+    this._savedNav = null;
   }
 
   init() {
@@ -114,9 +118,12 @@ export class VRNav {
     this.ring = ring;
 
     renderer.xr.addEventListener('sessionstart', () => {
+      this._faceHeld.clear();
+      // 实时镜像时 stage 已被锁定：绝不能排队一次 recenter，否则解锁那一刻
+      // 世界会突然被搬走（机器人的 1:1 平移基准也随之错位）。
+      if (this._locked) return;
       // 会话刚建立时头部姿态还没生效，标一个待处理，下一帧真正摆位
       this.recenterRequested = true;
-      this._faceHeld.clear();
     });
     renderer.xr.addEventListener('sessionend', () => {
       // 退出时可能正按着某个面键；不清空的话下次进会话的第一次按下会被当成「仍按住」。
@@ -247,6 +254,36 @@ export class VRNav {
     return this;
   }
 
+  /**
+   * 实时镜像期间锁死 stage，并把世界挪回原点。
+   *
+   * 为什么必须锁：人体位姿来自 local-floor，机器人基座由 retarget() 直接写 qpos，
+   * 已经是 1:1。若 stage 还在被摇杆漫游 / recenter / autoFollow 平移旋转，就会发生
+   * 二次变换 —— 人往前走一步，机器人走两步还偏个角度。
+   *
+   * 注意不能简单置 enabled=false：VRNav.update() 里的面键轮询也会一起停掉，
+   * 头显里就没法录制 / 导出了。所以改用独立的 _locked 闸门，update() 开头仍轮询按键。
+   */
+  lockStage(on) {
+    if (on) {
+      if (!this._locked) this._savedNav = { enabled: this.enabled, follow: this.follow };
+      this._locked = true;
+      this.follow = false;
+      this.recenterRequested = false;
+      this.resetStage();
+    } else {
+      if (!this._locked) return this;
+      this._locked = false;
+      if (this._savedNav) {
+        this.enabled = this._savedNav.enabled;
+        this.follow = this._savedNav.follow;
+      }
+      this._savedNav = null;
+    }
+    return this;
+  }
+  get stageLocked() { return this._locked; }
+
   /** 世界回到初始位置（机器人在世界原点） */
   resetStage() {
     this.stage.rotation.set(0, 0, 0);
@@ -269,17 +306,22 @@ export class VRNav {
 
   // ------------------------------------------------------------------ 每帧
   update(dt) {
-    if (!this.enabled) return;
     const { renderer } = this;
     if (!renderer.xr.isPresenting) return;
+
+    const session = renderer.xr.getSession();
+    if (!session) return;
+
+    // 面键永远轮询：实时镜像锁了 stage，但仍要用 A/B/X/Y 录制 / 导出 / 重标定 /
+    // 切镜像。放在 _locked / enabled 判断**之前**，别让「锁 stage」把按键也锁掉。
+    this.pollFaceButtons(session.inputSources);
+
+    if (this._locked || !this.enabled) return;
 
     if (this.recenterRequested) {
       this.recenterRequested = false;
       this.recenterToRobot();
     }
-
-    const session = renderer.xr.getSession();
-    if (!session) return;
 
     let moveX = 0, moveY = 0, turn = 0;
 
@@ -301,9 +343,9 @@ export class VRNav {
       }
     }
 
-    // A/B/X/Y 交给上层（见 onFaceButton）；摇杆按下 buttons[3] 仍归 xrpanel 收起/展开，
+    // 面键已在 update() 开头轮询过（锁定 stage 时也要用），这里不再重复。
+    // 摇杆按下 buttons[3] 仍归 xrpanel 收起/展开，
     // 扳机 / 侧键 buttons[0..1] 归面板射线点击，互不抢键。
-    this.pollFaceButtons(session.inputSources);
 
     // —— 平移 ——
     const mag = Math.hypot(moveX, moveY);

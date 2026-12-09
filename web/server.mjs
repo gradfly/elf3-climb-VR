@@ -62,6 +62,110 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
+// ------------------------------------------------------------------ POST 端点（实时镜像）
+/**
+ * 头显沉浸态不合成 DOM、下载管理器也不可靠，所以诊断与录制都走同源 POST 落盘：
+ *   POST /__log            诊断 jsonl → logs/live-<date>.jsonl
+ *   POST /__live_capture   录制结果 → web/assets/motion_<name>.bin/.json
+ * 两者都限制体积与文件名，只允许写这两个固定目录。
+ */
+const LOG_DIR = path.resolve(ROOT, '..', 'logs');
+const MAX_LOG = 256 * 1024;
+const MAX_CAPTURE = 32 * 1024 * 1024;
+const NAME_RE = /^[a-z0-9_-]{1,64}$/;
+
+function readBody(req, max, cb, onTooLarge) {
+  const chunks = [];
+  let size = 0;
+  let overflow = false;
+  req.on('data', (c) => {
+    size += c.length;
+    // 超限后仍把请求体读完再回 413：直接 req.destroy() 会让响应发不出去，
+    // 头显里 fetch 只看到一个含糊的网络错误，排查不了。
+    if (size > max) { overflow = true; chunks.length = 0; return; }
+    if (!overflow) chunks.push(c);
+  });
+  req.on('end', () => {
+    if (overflow) { onTooLarge(); return; }
+    cb(Buffer.concat(chunks));
+  });
+  req.on('error', () => {});
+}
+const tooLarge = (res) => () => {
+  if (!res.headersSent) res.writeHead(413).end('Payload Too Large');
+};
+
+function handlePostLog(req, res) {
+  readBody(req, MAX_LOG, (buf) => {
+    try {
+      fs.mkdirSync(LOG_DIR, { recursive: true });
+      const day = new Date().toISOString().slice(0, 10);
+      fs.appendFileSync(path.join(LOG_DIR, `live-${day}.jsonl`), buf);
+      res.writeHead(204).end();
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end(String(e?.message || e));
+    }
+  }, tooLarge(res));
+}
+
+function b64decode(s) {
+  try { return Buffer.from(String(s || ''), 'base64').toString('utf8'); } catch { return ''; }
+}
+
+function handleCapture(req, res) {
+  const name = String(req.headers['x-live-name'] || '');
+  if (!NAME_RE.test(name)) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('invalid X-Live-Name');
+    return;
+  }
+  readBody(req, MAX_CAPTURE, (buf) => {
+    try {
+      const meta = JSON.parse(b64decode(req.headers['x-live-meta']) || '{}');
+      if (meta.name !== name) meta.name = name;
+      meta.bin = `motion_${name}.bin`;
+      fs.mkdirSync(path.join(ROOT, 'assets'), { recursive: true });
+      const binPath = path.join(ROOT, 'assets', meta.bin);
+      const jsonPath = path.join(ROOT, 'assets', `motion_${name}.json`);
+      // live.js 把 raw jsonl 拼在 body 尾部，用 X-Live-Raw-Len 声明其字节数。
+      // 绝不能把整个 buf 当 bin 写出去：MotionPlayer.load 会按 nframes*nq 严格
+      // 校验长度（motion.js:117-120），多一个字节就再也回放不了。
+      const rawLen = Math.max(0, Number(req.headers['x-live-raw-len']) || 0);
+      if (rawLen > buf.length) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+          .end(`X-Live-Raw-Len(${rawLen}) > body(${buf.length})`);
+        return;
+      }
+      const binBuf = rawLen ? buf.subarray(0, buf.length - rawLen) : buf;
+      const rawBuf = rawLen ? buf.subarray(buf.length - rawLen) : null;
+      // 服务端也校验一遍长度：头显里 POST 失败只会看到一句模糊的 fetch 错误，
+      // 这里把原因写清楚，能直接出现在 server 的 --log 输出里。
+      const want = Number(meta.nframes) * Number(meta.nq) * 4;
+      if (Number.isFinite(want) && want > 0 && binBuf.length !== want) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+          .end(`bin 长度 ${binBuf.length} 与 nframes*nq*4=${want} 不符`);
+        return;
+      }
+      // 先写临时文件再 rename，避免半截文件被 MotionPlayer 读到
+      fs.writeFileSync(binPath + '.tmp', binBuf);
+      fs.renameSync(binPath + '.tmp', binPath);
+      fs.writeFileSync(jsonPath + '.tmp', JSON.stringify(meta, null, 2) + '\n');
+      fs.renameSync(jsonPath + '.tmp', jsonPath);
+      if (rawBuf && rawBuf.length) {
+        fs.mkdirSync(LOG_DIR, { recursive: true });
+        fs.writeFileSync(path.join(LOG_DIR, `body_${name}.jsonl`), rawBuf);
+      }
+      if (LOG_REQ) {
+        console.log(`  POST /__live_capture → ${meta.bin} (${binBuf.length} B)`
+          + ` + raw ${rawBuf ? rawBuf.length : 0} B`);
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify({ ok: true, url: `/?motion=${name}`, nframes: meta.nframes }));
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end(String(e?.message || e));
+    }
+  }, tooLarge(res));
+}
+
 // ------------------------------------------------------------------ 请求处理
 function handle(req, res) {
   let pathname;
@@ -71,6 +175,14 @@ function handle(req, res) {
     res.writeHead(400).end('Bad Request');
     return;
   }
+
+  if (req.method === 'POST') {
+    if (pathname === '/__log') return handlePostLog(req, res);
+    if (pathname === '/__live_capture') return handleCapture(req, res);
+    res.writeHead(404).end('Not Found');
+    return;
+  }
+
   if (pathname.endsWith('/')) pathname += 'index.html';
   if (pathname === '/') pathname = '/index.html';
 

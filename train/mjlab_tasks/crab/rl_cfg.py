@@ -123,3 +123,23 @@ def elf3_squat_ppo_runner_cfg(which: str = "squat") -> RslRlOnPolicyRunnerCfg:
     # 共用一个 experiment_name 的话，找 checkpoint 和看曲线都分不开。
     cfg.experiment_name = f"elf3_squat_{which}"
     return cfg
+
+
+def elf3_crawl_omni_ppo_runner_cfg(which: str = "crawl") -> RslRlOnPolicyRunnerCfg:
+    """OmniRetarget 爬行三段跟踪任务（独立）用的 PPO 配置。
+
+    与蹲起版的差别：
+    * 三段各 5~6 s（约 250~300 步），rollout 32 -> **48** 步：
+      覆盖约 1/6 回合，能采到接触切换（撑地/抬手）带来的奖励差；
+    * `max_iterations` 4000 -> **6000**：多段 + 水平位置跟踪，收敛慢一些；
+    * 其余（init_std 0.8、entropy 0.0002、lr 自适应）沿用蹲起版。
+
+    `which` 只用于实验分目录名（stand2crawl / crawl / crawl2stand）。
+    """
+    cfg = elf3_crab_ppo_runner_cfg()
+    cfg.actor.distribution_cfg["init_std"] = 0.8
+    cfg.save_interval = 100
+    cfg.num_steps_per_env = 48
+    cfg.max_iterations = 6000
+    cfg.experiment_name = f"elf3_crawl_omni_{which}"
+    return cfg

@@ -92,7 +92,7 @@ const C = {
  * 只列 DOM id / data-view / 分组标题；label、option、checked、value 一律实时读
  * #panel 的 DOM，桌面那份面板保持完整，文案也不会出现两份不同步。
  */
-const LAYOUT = [
+const LAYOUT_BASE = [
   { title: '场景', col: 0, widgets: [
     { kind: 'radio', sel: '.seg' },
     { kind: 'select', id: 'opt-motion' },
@@ -103,6 +103,27 @@ const LAYOUT = [
     { kind: 'check', id: 'opt-follow' },
   ] },
 ];
+
+/**
+ * 实时镜像模式下动态追加一行「实时镜像」（重标定 / 录制 / 导出 + 镜像开关）。
+ *
+ * 必须做成**条件行**而不是常驻：verify.mjs 对默认头显面板有严格断言
+ * （固定两栏、16 个控件、counts.btn === 8、canvas.h < 420），常驻会把它们全破坏。
+ * #opt-live 的值变化会进 _signature()，rebuild() 时自动带上 / 摘掉这一行。
+ * 头显里平时还能靠面键操作（右手 A 录制 / B 导出、左手 X 重标定 / Y 切镜像），
+ * 状态文字由 LiveHud 那块独立 CanvasTexture 承担，不占这里的画布。
+ */
+function layout() {
+  const out = LAYOUT_BASE.slice();
+  const sel = document.getElementById('opt-live');
+  if (sel && sel.value !== 'off') {
+    out.push({ title: '实时镜像', col: 0, widgets: [
+      { kind: 'check', id: 'opt-live-mirror' },
+      { kind: 'btnrow', ids: ['btn-live-calib', 'btn-live-record', 'btn-live-export'] },
+    ] });
+  }
+  return out;
+}
 
 export class XRPanel {
   /**
@@ -655,7 +676,7 @@ export class XRPanel {
       buttons.set(b.dataset.view ? `view:${b.dataset.view}` : `id:${b.id}`, b);
     }
 
-    return LAYOUT.map((spec) => {
+    return layout().map((spec) => {
       const h2 = h2s.find((e) => e.textContent.trim() === spec.title);
       const items = [];
       for (const w of spec.widgets) {

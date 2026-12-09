@@ -134,6 +134,23 @@
     <label class="chk"><input type="checkbox" id="opt-sim" /><span>运行 MuJoCo 物理</span></label>
     <p class="note">默认关闭 → 机器人保持初始的静止站立姿态。开启后会真实跑 <code>mj_step</code>；由于模型没有控制器，机器人会因重力倒地，可用「复位姿态」恢复。</p>
     <div class="btns"><button id="btn-reset-pose">复位姿态</button><button id="btn-reset-stage">复位世界位置</button></div>
+
+    <h2>实时镜像</h2>
+    <label class="rowsel"><span>模式</span>
+      <select id="opt-live">
+        <option value="off">关闭</option>
+        <option value="live">实时模仿（PICO 全身追踪）</option>
+        <option value="probe">仅能力探测（不驱动机器人）</option>
+        <option value="fixture">桌面模拟数据（无头显调参）</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="opt-live-mirror" checked /><span>镜像朝向（机器人面朝你）</span></label>
+    <div class="btns">
+      <button id="btn-live-calib">重新标定</button>
+      <button id="btn-live-record">开始录制</button>
+      <button id="btn-live-export">停止并导出</button>
+    </div>
+    <p class="note" id="live-note">需 PICO 4 Ultra + 3 个体感追踪器（2 脚踝 + 1 腰）+ 双手柄，在「体感追踪器」App 配对校准后用 PICO 浏览器打开 HTTPS 地址。详见 docs/webxr_live_mirror.md。</p>
   </div>
 </section>
 

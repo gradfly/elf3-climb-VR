@@ -33,7 +33,10 @@ const MODES = [
     unsupported: 'VR 不可用',
     hint: '沉浸式 VR：虚拟世界完全遮住现实环境',
     through: false,
-    features: ['local-floor', 'bounded-floor'],
+    // body-tracking 是 PICO 4 Ultra 的 PICO 浏览器在 WebXR 里输出「融合全身骨架」的开关。
+    // 必须用 optionalFeatures：不支持的设备照样能进 VR 看回放，只是进不了实时镜像
+    // （LiveDriver 探测不到 XRFrame.body 时会明确报错，不会黑屏）。
+    features: ['local-floor', 'bounded-floor', 'body-tracking'],
   },
   {
     id: 'ar',
@@ -43,7 +46,7 @@ const MODES = [
     unsupported: '透视不可用',
     hint: '半透明 VR（透视）：背景透明，透过眼镜能看到真实环境',
     through: true,
-    features: ['local-floor', 'bounded-floor', 'hand-tracking'],
+    features: ['local-floor', 'bounded-floor', 'hand-tracking', 'body-tracking'],
   },
 ];
 
@@ -87,6 +90,10 @@ export class XRControls {
     this.entry = null;        // 当前会话对应的 entry
     this.through = false;     // 是否处于"透视/半透明"合成
     this._saved = {};         // 进入透视前的背景/雾/清屏 alpha
+    // 实时镜像要读这两项：refSpaceType 决定 local-floor / local 的 Y 基准，
+    // enabledFeatures 决定 body-tracking 是否真的被授予
+    this.refSpaceType = null;
+    this.enabledFeatures = [];
   }
 
   // ------------------------------------------------------------------ 初始化
@@ -172,6 +179,9 @@ export class XRControls {
       active: this.active,
       through: this.through,
       blendMode: this.blendMode,
+      refSpaceType: this.refSpaceType,
+      bodyTracking: this.enabledFeatures.includes('body-tracking'),
+      enabledFeatures: this.enabledFeatures.slice(),
     };
   }
 
@@ -234,6 +244,12 @@ export class XRControls {
       refType = 'local';
     }
     this.renderer.xr.setReferenceSpaceType(refType);
+    this.refSpaceType = refType;
+    // 记录会话实际授予的 optionalFeatures。body-tracking 只有 PICO 4 Ultra 的
+    // PICO 浏览器（且体感追踪器已配对校准）才会给；旧实现没有 enabledFeatures，
+    // 按空数组处理，LiveDriver 的探测会明确报「未检测到全身追踪数据」。
+    try { this.enabledFeatures = Array.from(session.enabledFeatures || []); }
+    catch { this.enabledFeatures = []; }
 
     this.session = session;
     this.entry = entry;
@@ -270,9 +286,12 @@ export class XRControls {
     }
     this._paint();
 
+    const bodyTracking = this.enabledFeatures.includes('body-tracking');
     this.log(`· 进入 ${def.sessionMode}：参考空间 ${refType}，environmentBlendMode=${blend}`
       + `，清屏 alpha=${this.renderer.getClearAlpha().toFixed(2)}`
-      + `，注视点 ${this.foveation}`);
+      + `，注视点 ${this.foveation}`
+      + `，全身追踪 ${bodyTracking ? '已启用' : '未启用/未知'}`
+      + `（enabledFeatures: ${this.enabledFeatures.join(',') || '此浏览器未提供'}）`);
     // 帧缓冲真实尺寸：XRWebGLLayer 用 framebufferWidth，XRProjectionLayer 用 textureWidth
     const L = this.renderer.xr.getBaseLayer();
     const fw = L ? (L.framebufferWidth ?? L.textureWidth) : 0;
@@ -286,7 +305,12 @@ export class XRControls {
         + `先试 ?xrss=1，再试 ?ffr=0。`);
       this.toast('XR 帧缓冲尺寸异常（0×0），画面可能全黑；试试在地址后加 ?xrss=1', 6000);
     }
-    this.onEnter?.(def.id, { through: this.through, blend, refType });
+    this.onEnter?.(def.id, {
+      through: this.through, blend, refType,
+      refSpaceType: refType,
+      enabledFeatures: this.enabledFeatures.slice(),
+      bodyTracking,
+    });
     return session;
   }
 
@@ -294,6 +318,8 @@ export class XRControls {
     const id = this.entry ? this.entry.def.id : null;
     this.session = null;
     this.entry = null;
+    this.refSpaceType = null;
+    this.enabledFeatures = [];
     this.setSeeThrough(false);
     this._paint();
     // three 自己的 'end' 监听会在这之后才把 isPresenting 置回 false，
