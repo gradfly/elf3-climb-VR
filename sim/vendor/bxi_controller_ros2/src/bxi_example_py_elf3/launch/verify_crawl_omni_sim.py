@@ -294,7 +294,12 @@ def main() -> int:
                     pol._obs[0, s] = float(data.qpos[2]) - float(pol._z_ref[ref_idx])
                 if "traj_xy_err" in off:
                     s, n = off["traj_xy_err"]
-                    pol._obs[0, s:s + n] = data.qpos[:2] - pol._xy_ref[ref_idx]
+                    # 与训练 base_xy_err 一致：两边都按各自首帧归零后比较。
+                    # root 侧减本段出生 xy（seg_xy0），ref 侧减参考首帧 xy[0]。
+                    # 直接 qpos - xy_ref 会带参考起点的世界常量偏移（crawl 段 ≈1m），
+                    # 喂给策略分布外观测导致行为发散。
+                    pol._obs[0, s:s + n] = ((data.qpos[:2] - seg_xy0)
+                                            - (pol._xy_ref[ref_idx] - pol._xy_ref[0]))
                 outputs = pol._backend.run(pol._inputs)
                 raw = np.asarray(outputs["actions"]).reshape(-1)
                 a = np.clip(raw, -pol._clip_rad / pol._scale, pol._clip_rad / pol._scale)
@@ -321,7 +326,9 @@ def main() -> int:
             xy_ref_now = pol._xy_ref[idx]
             qerr = float(np.max(np.abs(data.qpos[qadr] - pol._q_ref[idx])))
             dz = z_now - z_ref_now
-            dxy = float(np.linalg.norm(xy_now - xy_ref_now))
+            # 与训练 traj_xy_far 一致：相对各自起点的位移偏差（不是世界坐标差）
+            dxy = float(np.linalg.norm(
+                (xy_now - seg_xy0) - (xy_ref_now - pol._xy_ref[0])))
 
             z_hist.append(z_now)
             xy_hist.append(xy_now.copy())
