@@ -1,0 +1,266 @@
+"""armcrawl 参考轨迹 + 残差跟踪环境（独立任务）。
+
+任务 ID：
+    Elf3-Armcrawl       训练
+    Elf3-Armcrawl-Play  回放/评测
+
+参考来自手工 IK 生成的 0.40 m/s 脚掌内侧支撑匍匐：
+    python scripts/armcrawl_cycle.py
+    python train/assets/build_armcrawl_ref.py
+    -> train/assets/ref_tables/armcrawl_ref_v1.npz
+
+结构沿用 crawl_omni_env_cfg（已修 4 个坐标 bug 的版本），但只有一个任务 key，
+不需要三段状态机。趴姿终止沿用「偏离参考 z / xy」，不能用站姿的
+base_too_low / bad_orientation。
+
+⚠️ 观测与动作语义和 Squat / Crawl-Omni / Crab 都不同，checkpoint 不能互导。
+"""
+from __future__ import annotations
+
+import copy
+import os
+
+from mjlab.managers.observation_manager import ObservationTermCfg
+from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
+from mjlab.tasks.velocity import mdp
+from mjlab.terrains import TerrainEntityCfg
+from mjlab.utils.noise import UniformNoiseCfg as Unoise
+from mjlab.viewer import ViewerConfig
+
+from . import armcrawl_mdp as A
+from . import mdp_extra as X
+from . import squat_mdp as S
+from .env_cfg import crab_env_cfg
+from .robot_cfg import ACTION_SCALE_MAP, JOINT_NAMES, REPO
+from .squat_env_cfg import _flat_terrain
+from .traj_action import TrajTrackActionCfg
+from .traj_ref import load_traj
+
+REF_TABLE = str(REPO / "train/assets/ref_tables/armcrawl_ref_v1.npz")
+TASK_KEY = "armcrawl"
+KEY_CRAWL = "armcrawl"
+KEY_S2P = "stand2prone"
+KEY_P2S = "prone2stand"
+PUSH = os.environ.get("ELF3_ARMCRAWL_PUSH", "1") not in ("0", "false", "False")
+
+
+def _build_observations(cfg) -> None:
+    """actor 134 维：与 crawl-omni 同布局，便于复用部署侧拼装代码。"""
+    a = cfg.observations["actor"].terms
+    actor = {
+        "base_lin_vel": ObservationTermCfg(
+            func=a["base_lin_vel"].func, params=a["base_lin_vel"].params,
+            noise=Unoise(n_min=-0.3, n_max=0.3)),
+        "base_ang_vel": ObservationTermCfg(
+            func=a["base_ang_vel"].func, params=a["base_ang_vel"].params,
+            noise=Unoise(n_min=-0.2, n_max=0.2)),
+        "projected_gravity": ObservationTermCfg(
+            func=mdp.projected_gravity, noise=Unoise(n_min=-0.05, n_max=0.05)),
+        "joint_pos": ObservationTermCfg(
+            func=mdp.joint_pos_rel, params={"biased": True},
+            noise=Unoise(n_min=-0.01, n_max=0.01)),
+        "joint_vel": ObservationTermCfg(
+            func=mdp.joint_vel_rel, noise=Unoise(n_min=-1.5, n_max=1.5)),
+        "actions": ObservationTermCfg(func=mdp.last_action),
+        "traj_joint_err": ObservationTermCfg(
+            func=S.traj_ref_err, noise=Unoise(n_min=-0.02, n_max=0.02)),
+        "traj_height_err": ObservationTermCfg(
+            func=S.traj_height_err, noise=Unoise(n_min=-0.005, n_max=0.005)),
+        # 0.40 m/s 爬行必须知道「我相对参考位置偏了多少」，否则只会原地比划
+        "traj_xy_err": ObservationTermCfg(
+            func=A.base_xy_err, noise=Unoise(n_min=-0.01, n_max=0.01)),
+        "traj_progress": ObservationTermCfg(func=S.traj_progress_sincos),
+    }
+    cfg.observations["actor"].terms = actor
+
+    critic = dict(actor)
+    critic["joint_pos"] = ObservationTermCfg(func=mdp.joint_pos_rel)
+    critic["traj_joint_err"] = ObservationTermCfg(func=S.traj_ref_err)
+    critic["traj_height_err"] = ObservationTermCfg(func=S.traj_height_err)
+    critic["traj_xy_err"] = ObservationTermCfg(func=A.base_xy_err)
+    critic["ref_joint_pos"] = ObservationTermCfg(func=S.traj_ref_joint_pos)
+    critic["traj_pitch_err"] = ObservationTermCfg(func=S.traj_pitch_err)
+    cfg.observations["critic"].terms = critic
+
+
+def _build_rewards(cfg, key: str = KEY_CRAWL) -> None:
+    """三段差异化奖励（用户 2026-12-11「分别设计合适的训练策略」）。
+
+    ⚠️ 三段都是**残差跟踪**（q_target = q_ref + clip(action)），观测 134 维、
+    动作 29 维、图内已归一化；checkpoint 不能跨段混用。差异集中在：
+
+    * **armcrawl（快速爬行）**：核心是「按参考节拍前进 0.40 m/s」，
+      关节/腿/高度跟踪为主 + `xy_track`；臂 clip 0.45 允许大幅摆臂，
+      z 失败容差 0.35、xy 冲过头 1.0m 终止。
+    * **stand2prone（站立→俯卧）**：参考 x 恒 0、物理接触会把机体推 +0.5m，
+      故**关 xy_track / xy_far**（惩罚位移=惩罚撑起身本身）；
+      姿态跟踪为主，`up_track`/`height_track` 加宽 σ（下落过程姿态本就大幅变化），
+      `action_rate_l2` 加大到 -0.04 让下落稳、不甩。
+    * **prone2stand（匍匐→站立，SPEEDUP=2 提速版）**：起身最易失衡，
+      z 跟踪 σ 收紧到 0.05（起身高度是关键），`up_track` 收紧 0.20；
+      **非对称起身**（手交替后撤），故不启用 symmetry；
+      `action_rate_l2=-0.05` 最大（防甩臂导致重心冲出四点支撑区），
+      z 失败容差收紧到 0.25（及时终止摔姿、防学歪）。
+
+    过渡两段均关 xy 跟踪；`armcrawl_probe` 只做日志、权重 1e-9 不学习。
+    """
+    r = cfg.rewards
+    r.clear()
+    if key == KEY_CRAWL:
+        r["traj_track"] = RewardTermCfg(func=S.traj_track, weight=1.5, params={"sigma": 0.35})
+        r["leg_track"] = RewardTermCfg(func=S.traj_track, weight=2.0,
+                                       params={"sigma": 0.30, "legs_only": True})
+        r["height_track"] = RewardTermCfg(func=S.height_track, weight=1.5, params={"sigma": 0.06})
+        r["up_track"] = RewardTermCfg(func=S.up_track, weight=1.5, params={"sigma": 0.25})
+        r["xy_track"] = RewardTermCfg(func=A.xy_track, weight=1.0, params={"sigma": 0.12})
+        rate_penalty = -0.02
+    elif key == KEY_S2P:
+        r["traj_track"] = RewardTermCfg(func=S.traj_track, weight=2.0, params={"sigma": 0.40})
+        r["leg_track"] = RewardTermCfg(func=S.traj_track, weight=1.0,
+                                       params={"sigma": 0.35, "legs_only": True})
+        r["height_track"] = RewardTermCfg(func=S.height_track, weight=2.0, params={"sigma": 0.09})
+        r["up_track"] = RewardTermCfg(func=S.up_track, weight=2.0, params={"sigma": 0.32})
+        rate_penalty = -0.04
+    else:  # KEY_P2S
+        r["traj_track"] = RewardTermCfg(func=S.traj_track, weight=2.0, params={"sigma": 0.35})
+        r["leg_track"] = RewardTermCfg(func=S.traj_track, weight=1.5,
+                                       params={"sigma": 0.30, "legs_only": True})
+        r["height_track"] = RewardTermCfg(func=S.height_track, weight=2.5, params={"sigma": 0.05})
+        r["up_track"] = RewardTermCfg(func=S.up_track, weight=2.0, params={"sigma": 0.20})
+        rate_penalty = -0.05
+    r["joint_pos_limits"] = RewardTermCfg(func=mdp.joint_pos_limits, weight=-1.0)
+    r["action_rate_l2"] = RewardTermCfg(func=mdp.action_rate_l2, weight=rate_penalty)
+    r["alive"] = RewardTermCfg(func=S.alive, weight=0.5)
+    r["is_terminated"] = RewardTermCfg(func=X.is_terminated, weight=-100.0, params={})
+    r["armcrawl_probe"] = RewardTermCfg(func=A.armcrawl_probe,
+                                        weight=1e-9, params={})
+
+
+def _build_terminations(cfg, key: str = KEY_CRAWL) -> None:
+    t = cfg.terminations
+    t.clear()
+    t["time_out"] = TerminationTermCfg(func=mdp.time_out, time_out=True)
+    t["traj_finished"] = TerminationTermCfg(func=S.traj_finished, time_out=True)
+    # 起身段 z 偏离收紧到 0.25m：摔倒/没站起来及时终止，避免学到摔姿硬撑；
+    # 爬行/下落段保持 0.35（-down 过渡中基座高度本就大范围变化）。
+    z_tol = 0.25 if key == KEY_P2S else 0.35
+    t["traj_z_far"] = TerminationTermCfg(func=A.traj_z_far,
+                                          params={"max_err": z_tol})
+    # 参考一周期 0.80 m，容差 1.0 m；完全不走原位比划不会被这条杀掉
+    # （靠 xy_track 惩罚），但明显冲过头会终止。
+    # 过渡段参考 x 固定，物理推挤造成的水平漂移不能当跑飞终止。
+    if key == KEY_CRAWL:
+        t["traj_xy_far"] = TerminationTermCfg(func=A.traj_xy_far,
+                                               params={"max_dist": 1.0})
+
+
+def _retune_events(cfg, play: bool) -> None:
+    if "reset_base" in cfg.events:
+        cfg.events["reset_base"].params["pose_range"] = {
+            "x": (-0.01, 0.01), "y": (-0.01, 0.01),
+            "z": (0.0, 0.002), "yaw": (-0.05, 0.05),
+        }
+    push = cfg.events.get("push_robot")
+    if push is not None:
+        push.interval_range_s = (2.0, 4.0)
+        if isinstance(getattr(push, "params", None), dict):
+            push.params["velocity_range"] = {
+                "x": (-0.20, 0.20), "y": (-0.20, 0.20), "z": (-0.10, 0.10),
+                "roll": (-0.1, 0.1), "pitch": (-0.1, 0.1), "yaw": (-0.1, 0.1),
+            }
+    if play or not PUSH:
+        cfg.events.pop("push_robot", None)
+
+
+def _set_init_pose(cfg, key: str = KEY_CRAWL) -> None:
+    """出生姿态 = 参考第 0 帧；xy 固定 0，z/q 取参考。
+
+    必先 deepcopy：robot_cfg.KEYFRAME 是模块级共享对象，多任务注册会互相覆盖。
+    参考表 xy 是世界坐标（0 -> 0.8 m），相对化只在 armcrawl_mdp.base_xy_err 内做。
+    """
+    traj = load_traj(REF_TABLE, key)
+    q0 = traj.q[0].cpu().numpy()
+    z0 = float(traj.z[0].cpu())
+    ent = cfg.scene.entities["robot"]
+    ent.init_state = copy.deepcopy(ent.init_state)
+    ent.init_state.pos = (0.0, 0.0, z0)
+    ent.init_state.joint_pos = {n: float(v) for n, v in zip(JOINT_NAMES, q0)}
+    print(f"[{key}] 出生 (x=0.000, y=0.000, z={z0:.3f}) m，"
+          f"参考 {traj.T} 帧 / {traj.duration:.2f} s")
+
+
+def armcrawl_env_cfg(play: bool = False, key: str = KEY_CRAWL):
+    if key not in (KEY_CRAWL, KEY_S2P, KEY_P2S):
+        raise ValueError(f"未知参考键 {key}，只能是 {KEY_CRAWL} / {KEY_S2P} / {KEY_P2S}")
+    cfg = crab_env_cfg(play=play)
+
+    cfg.scene.terrain = TerrainEntityCfg(
+        terrain_type="generator",
+        terrain_generator=_flat_terrain(),
+        max_init_terrain_level=0,
+    )
+    cfg.scene.sensors = ()
+    cfg.commands = {}
+
+    # 参考 + 残差 clip 按段差异化（用户 2026-12-11「分别设计训练策略」）：
+    #   armcrawl   : 腿 0.40 / 腰 0.20 / 臂 0.45 —— 大幅摆臂摆腿提高爬行速度
+    #   stand2prone: 腿 0.30 / 腰 0.15 / 臂 0.30 —— 受控下落，不需大残差
+    #   prone2stand: 腿 0.30 / 腰 0.15 / 臂 0.25 —— 起身手撑地，臂残差过大会甩离支撑区
+    clip = {
+        KEY_CRAWL: (0.40, 0.20, 0.45),
+        KEY_S2P: (0.30, 0.15, 0.30),
+        KEY_P2S: (0.30, 0.15, 0.25),
+    }[key]
+    cfg.actions["joint_pos"] = TrajTrackActionCfg(
+        entity_name="robot",
+        actuator_names=(".*",),
+        scale=ACTION_SCALE_MAP,
+        offset=0.0,
+        use_default_offset=False,
+        clip=None,
+        traj_path=REF_TABLE,
+        traj_key=key,
+        leg_clip_rad=clip[0],
+        waist_clip_rad=clip[1],
+        arm_clip_rad=clip[2],
+    )
+
+    _build_observations(cfg)
+    _build_rewards(cfg, key)
+    _build_terminations(cfg, key)
+    _retune_events(cfg, play)
+    _set_init_pose(cfg, key)
+
+    cfg.curriculum = {}
+    traj = load_traj(REF_TABLE, key)
+    cfg.episode_length_s = float(traj.duration + 0.5)
+
+    cfg.viewer = ViewerConfig(
+        origin_type=ViewerConfig.OriginType.ASSET_BODY,
+        entity_name="robot",
+        body_name="torso_link",
+        distance=2.4,
+        elevation=-8.0,
+        azimuth=190.0,
+    )
+
+    if play:
+        cfg.episode_length_s = int(1e6)
+        for k in ("traj_finished", "traj_z_far", "traj_xy_far"):
+            cfg.terminations.pop(k, None)
+        cfg.observations["actor"].enable_corruption = False
+        print(f"[{key}][play] 已移除 traj_finished / traj_z_far / traj_xy_far 终止")
+    return cfg
+
+
+def armcrawl_task_meta(key: str = KEY_CRAWL) -> dict:
+    traj = load_traj(REF_TABLE, key)
+    desc = ("脚掌内侧支撑大幅摆动爬行 0.40 m/s" if key == KEY_CRAWL
+            else "站立→俯卧首帧过渡（3.48s，末端接 armcrawl 首帧）"
+            if key == KEY_S2P else
+            "匍匐→预备→站立两阶段过渡（3.98s）")
+    return dict(which=key, desc=desc,
+                frames=traj.T, duration=traj.duration,
+                z0=float(traj.z[0].cpu()), z_end=float(traj.z[-1].cpu()),
+                meta=dict(traj.meta))

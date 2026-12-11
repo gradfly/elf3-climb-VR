@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+.venv-win/
 venv/
 
 # ---- node ----
@@ -24,6 +25,10 @@ MUJOCO_LOG.TXT
 
 # ---- 本地自签证书（web/tools/selfsign.mjs 每次启动自动生成）----
 web/certs/*.pem
+
+# ---- web 实时回放临时 motion（带时间戳，演示时现场生成，勿入库）----
+web/assets/motion_live_*.bin
+web/assets/motion_live_*.json
 
 # ---- 本地工具/截图 ----
 .workbuddy/

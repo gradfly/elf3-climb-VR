@@ -102,8 +102,16 @@ want = [
     "Elf3-Crawl-Omni-Crawl-Play",
     "Elf3-Crawl-Omni-Crawl2Stand",
     "Elf3-Crawl-Omni-Crawl2Stand-Play",
+    "Elf3-Armcrawl",
+    "Elf3-Armcrawl-Play",
+    "Elf3-Stand2Prone",
+    "Elf3-Stand2Prone-Play",
+    "Elf3-Prone2Stand",
+    "Elf3-Prone2Stand-Play",
 ]
-have = [t for t in list_tasks() if "Crab" in t or "Squat" in t or "Stand" in t or "Crawl" in t]
+have = [t for t in list_tasks()
+        if "Crab" in t or "Squat" in t or "Stand" in t
+        or "Crawl" in t or "Armcrawl" in t]
 print("已注册:", have)
 missing = [w for w in want if w not in have]
 if missing:

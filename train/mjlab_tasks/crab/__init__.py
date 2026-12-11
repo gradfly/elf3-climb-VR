@@ -12,6 +12,7 @@
   - Elf3-Stand-Hold            站姿保持
   - Elf3-Crawl-Omni-{Stand2Crawl,Crawl,Crawl2Stand}
                                OmniRetarget 爬行三段（独立任务，参考表 crawl_omni_ref_v1.npz）
+  - Elf3-Armcrawl / -Play      脚掌内侧支撑大幅爬行 0.40 m/s（参考表 armcrawl_ref_v1.npz）
 """
 from __future__ import annotations
 
@@ -21,6 +22,9 @@ from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
 from .env_cfg import crab_env_cfg
 from .env_cfg_residual import crab_residual_env_cfg
 from .rl_cfg import (
+    elf3_armcrawl_ppo_runner_cfg,
+    elf3_stand2prone_ppo_runner_cfg,
+    elf3_prone2stand_ppo_runner_cfg,
     elf3_crab_ppo_runner_cfg,
     elf3_crawl_omni_ppo_runner_cfg,
     elf3_squat_ppo_runner_cfg,
@@ -143,3 +147,73 @@ except Exception as _e:                                   # noqa: BLE001
           "\n                   补救：先跑 OmniRetarget 得到 source npz，再 "
           "python scripts/build_crawl_omni_parts.py && "
           "python train/assets/build_crawl_omni_ref.py")
+
+# ---- armcrawl（手工 IK 脚掌内侧支撑 + 大幅摆动，见 armcrawl_env_cfg.py）----
+# 参考表由 scripts/armcrawl_cycle.py 生成 p2_cycle.npz 后烘焙：
+#     python scripts/armcrawl_cycle.py
+#     python train/assets/build_armcrawl_ref.py
+# 缺表只跳过本组，不影响其它任务。
+try:
+    from .armcrawl_env_cfg import armcrawl_env_cfg
+
+    _ac_cfg = armcrawl_env_cfg(play=False)
+    _ac_play = armcrawl_env_cfg(play=True)
+    _ac_rl = elf3_armcrawl_ppo_runner_cfg()
+    for _suffix in ("", "-Play"):
+        register_mjlab_task(
+            task_id=f"Elf3-Armcrawl{_suffix}",
+            env_cfg=_ac_cfg,
+            play_env_cfg=_ac_play,
+            rl_cfg=_ac_rl,
+            runner_cls=VelocityOnPolicyRunner,
+        )
+    print("[armcrawl] 已注册 Elf3-Armcrawl / Elf3-Armcrawl-Play")
+except Exception as _e:                                   # noqa: BLE001
+    print(f"[armcrawl][ERR] 注册失败，本次不注册 Elf3-Armcrawl-*：{_e!r}")
+    print("[armcrawl][ERR] 最常见原因：train/assets/ref_tables/armcrawl_ref_v1.npz 缺失，"
+          "\n               补救：python scripts/armcrawl_cycle.py && "
+          "python train/assets/build_armcrawl_ref.py")
+
+# ---- stand2prone（站立→俯卧首帧过渡，与匍匐爬行严格区分）----
+# 与主表共用 armcrawl_ref_v1.npz，但读 stand2prone/* 独立键组：
+# 独立任务 ID / 独立实验名 / 出生姿态=站立 / 关掉 xy_track 与 traj_xy_far。
+try:
+    from .armcrawl_env_cfg import armcrawl_env_cfg as _s2p_cfg_fn
+    from .rl_cfg import elf3_stand2prone_ppo_runner_cfg as _s2p_rl
+
+    _s2p_cfg = _s2p_cfg_fn(play=False, key="stand2prone")
+    _s2p_play = _s2p_cfg_fn(play=True, key="stand2prone")
+    _s2p_rl = _s2p_rl()
+    for _suffix in ("", "-Play"):
+        register_mjlab_task(
+            task_id=f"Elf3-Stand2Prone{_suffix}",
+            env_cfg=_s2p_cfg,
+            play_env_cfg=_s2p_play,
+            rl_cfg=_s2p_rl,
+            runner_cls=VelocityOnPolicyRunner,
+        )
+    print("[stand2prone] 已注册 Elf3-Stand2Prone / -Play（与 Elf3-Armcrawl 分开）")
+except Exception as _e:                                   # noqa: BLE001
+    print(f"[stand2prone][ERR] 注册失败，本次不注册 Elf3-Stand2Prone-*：{_e!r}")
+    print("[stand2prone][ERR] 常见原因：参考表缺 stand2prone/* 键组；"
+          "重跑 python train/assets/build_armcrawl_ref.py")
+
+# ---- prone2stand（匍匐→预备→站立两阶段，独立任务）----
+try:
+    from .armcrawl_env_cfg import armcrawl_env_cfg as _p2s_cfg_fn
+    from .rl_cfg import elf3_prone2stand_ppo_runner_cfg as _p2s_rl
+
+    _p2s_cfg = _p2s_cfg_fn(play=False, key="prone2stand")
+    _p2s_play = _p2s_cfg_fn(play=True, key="prone2stand")
+    _p2s_rl = _p2s_rl()
+    for _suffix in ("", "-Play"):
+        register_mjlab_task(
+            task_id=f"Elf3-Prone2Stand{_suffix}",
+            env_cfg=_p2s_cfg, play_env_cfg=_p2s_play,
+            rl_cfg=_p2s_rl, runner_cls=VelocityOnPolicyRunner,
+        )
+    print("[prone2stand] 已注册 Elf3-Prone2Stand / -Play（匍匐→预备→站立）")
+except Exception as _e:                                   # noqa: BLE001
+    print(f"[prone2stand][ERR] 注册失败：{_e!r}")
+    print("[prone2stand][ERR] 常见原因：参考表缺 prone2stand/* 键组；"
+          "重跑 python train/assets/build_armcrawl_ref.py")

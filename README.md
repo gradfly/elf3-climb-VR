@@ -147,6 +147,24 @@ python web/tools/bake_crab.py --seed 7         # 换一套台阶重录
 
 ---
 
+## 动作轨迹生成：自碰撞自检是硬性门槛
+
+**今后任何几何动作参考轨迹（`scripts/armcrawl_*.py` 等生成 `npz` 的脚本）在交付、渲染 GIF、
+烘焙进 `train/assets/ref_tables/*.npz` 之前，都必须逐帧检查自碰撞，未通过不得写入参考表。
+这是硬性规则，不因赶进度跳过。**
+
+自检口径（见 `scripts/armcrawl_prone2stand.py` 的 `_self_contact_pairs()` / `check()`）：
+- **必须 `kin.full_fwd()`（内部 `mj_forward`）**。绝不能用 `mj_kinematics` 判自碰——它不更新
+  `d.ncon`，会假报「自碰 0」，历史上已因此把大腿互穿 100mm 的轨迹误判为 PASS。
+- 自碰判据：排除地面与父子相邻 body 后，其余 geom 接触对数必须为 **0**（返回 `dist<0` 即互穿）。
+- 同时检查：关键 geom `zmin >= -6mm`（穿地帧 0）、关节在限位内、`max|Δq| < 12°/帧`、
+  阶段端点逐元素精确对齐。
+- 报告 `logs/<task>/<name>_report.txt` 必须以 `总判据：PASS` 结尾；FAIL 的轨迹只能当草稿目视，
+  **禁止**烘焙进训练参考表。
+- **重心稳定性**（起身/过渡类动作同样必检）：逐帧算重心投影到支撑点的凸包
+  （`prone2stand.check.com_support_margin()`，两腕+两脚掌内侧点），重心必须落在支撑区内；
+  手撑地相要求离边界 ≥5cm。站立末段脚掌胶囊半径按 15mm 容差吸收。
+
 ## 备注
 
 - 螃蟹步网页动画的完整生成链（随机台阶 → 四相位 IK 轨迹 → 烘焙 → 浏览器回放）：

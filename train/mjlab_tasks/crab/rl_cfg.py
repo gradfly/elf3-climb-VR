@@ -143,3 +143,56 @@ def elf3_crawl_omni_ppo_runner_cfg(which: str = "crawl") -> RslRlOnPolicyRunnerC
     cfg.max_iterations = 6000
     cfg.experiment_name = f"elf3_crawl_omni_{which}"
     return cfg
+
+
+def elf3_armcrawl_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+    """armcrawl（脚掌内侧支撑 + 0.40 m/s 大幅摆动）PPO 配置。
+
+    单任务、单周期约 2 s（100 帧 @50 Hz，回合 2.5 s），结构最接近
+    crawl-omni：48 步一个 iteration 覆盖约 1/5 回合，能采到接触切换；
+    init_std=0.8 / entropy=0.0002 / lr 自适应沿用蹲起版。
+    该任务明显比 Omni 爬行难（推进速度 2.5 倍），max_iterations 给 8000。
+    """
+    cfg = elf3_crab_ppo_runner_cfg()
+    cfg.actor.distribution_cfg["init_std"] = 0.8
+    cfg.save_interval = 100
+    cfg.num_steps_per_env = 48
+    cfg.max_iterations = 8000
+    cfg.experiment_name = "elf3_armcrawl"
+    return cfg
+
+
+def elf3_stand2prone_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+    """站立→俯卧过渡 PPO（参考 stand2prone/*，174 帧/3.46s）。
+
+    与爬行版（48 步 / 8000 iter）差别：
+    * num_steps_per_env 48→**32**：回合 3.46s≈173 步，32 步覆盖 ~19%，
+      足够采到「下落 → 手撑地」的接触切换；
+    * max_iterations 4000：姿态跟踪状态空间小，无需爬行那么多轮；
+    * init_std 0.8 / entropy 0.0002 沿用（避免开局大幅乱动破坏站立）。
+    """
+    cfg = elf3_armcrawl_ppo_runner_cfg()
+    cfg.experiment_name = "elf3_stand2prone"
+    cfg.num_steps_per_env = 32
+    cfg.max_iterations = 4000
+    cfg.save_interval = 100
+    return cfg
+
+
+def elf3_prone2stand_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+    """匍匐→站立 PPO（参考 prone2stand/*，SPEEDUP=2 后 243 帧/4.86s）。
+
+    与 stand2prone 的差别：
+    * num_steps_per_env 32→**40**：回合 4.86s≈243 步，40 步覆盖 ~16%，
+      起身全程是「手交替后撤 → 重心过脚 → 站起」的连续失衡/再平衡，
+      rollout 太短采不到完整的手→脚支撑切换；
+    * init_std 0.8→**0.7**：起身是三段里最易失衡的，开局动作噪声过大会
+      直接把重心甩出四点支撑区，收敛到「先摔再学」；
+    * max_iterations 4000→**6000**：非对称起身 + 提速 2 倍，采样难度更高。
+    """
+    cfg = elf3_stand2prone_ppo_runner_cfg()
+    cfg.actor.distribution_cfg["init_std"] = 0.7
+    cfg.num_steps_per_env = 40
+    cfg.max_iterations = 6000
+    cfg.experiment_name = "elf3_prone2stand"
+    return cfg
