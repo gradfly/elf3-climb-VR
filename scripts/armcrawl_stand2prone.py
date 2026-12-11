@@ -1,22 +1,22 @@
 """站立 → 俯卧首帧（p2_cycle.npz[0]）的几何过渡参考轨迹。
 
-    python scripts/armcrawl_stand2prone.py
-    python scripts/armcrawl_stand2prone.py --no-render     # 只出 npz + 报告
+    python scripts/armcrawl_stand2prone.py               # 逆运动版（默认）
+    python scripts/armcrawl_stand2prone.py --no-render   # 只出 npz + 报告
+    python scripts/armcrawl_stand2prone.py --legacy      # 旧版正向几何生成
 
-## 阶段（三段 smootherstep 拼接，末端精确等于 p2 首帧）
+## 默认 = prone2stand 的逆运动（用户 2026-12-11 要求）
+  新的 stand2prone **直接取 prone2stand.npz 的时间倒序**（逆运动，243 帧 /
+  4.86s，与起身段完全镜像）。好处：
+    - 两段过渡严格互逆，几何/柔顺/自碰判据天然一致（同一条轨迹倒放）；
+    - **末帧精确 = p2_cycle[0]（匍匐爬行首帧）**：p2s 首帧本来就与爬行首帧
+      逐元素相同（实测误差 0.0），倒放后落到末帧，误差 0.000000；
+    - 首帧 = p2s 末帧 = 站立（x=-0.677，脚掌钉地点），起身/倒下共用同一站位。
+  ⚠️ 依赖顺序：先跑 armcrawl_prone2stand.py 生成 p2s，再跑本脚本。
+  `--legacy` 保留旧的「站立→深蹲→撑起放平→收敛」正向几何路径备查。
 
-  S0 站立站定 (12 帧)   : squat_extreme_down_traj[0]，脚掌着地
-  S1 深蹲 (46 帧)       : squat_extreme_down_traj[0..123]，脚掌全程钉住
-  S2 撑起身→放平 (60 帧): quat 由深蹲末姿态 slerp 到俯卧，
-                          四肢从深蹲末关节角线性过渡到 p2 首帧；
-                          基座 z 走 0.523 → 0.30，中间抬 +0.245m 驼峰避免手脚扫地穿地。
-  S3 收敛 (20 帧)       : 直接收敛到 p2 首帧 qpos（最后 1 帧精确相等）
-
-## 验收判据（纯几何，不做 mj_step）
-  - 所有关键碰撞体 zmin ≥ -6mm（p2 首帧自身脚掌内侧 -3mm 是设计压地）
-  - 自碰撞 0 帧
-  - 关节角限位内、max|Δq| < 12°/帧
-  - 末端 qpos 与 p2 首帧逐元素完全相同
+## 验收判据（纯几何，不做 mj_step，必须 mj_forward）
+  - 关键碰撞体 zmin ≥ -6mm、自碰 0 帧、max|Δq| < 12°/帧、关节限位内
+  - **末端逐元素 = p2_cycle[0]**（匍匐爬行首帧）—— 硬性衔接判据
 
 产物：logs/prone_armcrawl/stand2prone.npz / .txt / s2p_*.gif
 """
@@ -66,6 +66,32 @@ def slerp(a: np.ndarray, b: np.ndarray, u: float) -> np.ndarray:
     th = math.acos(np.clip(d, -1.0, 1.0))
     st = math.sin(th)
     return (np.sin((1 - u) * th) * a + np.sin(u * th) * b) / st
+
+
+P2S = OUT / "prone2stand.npz"
+
+
+def build_inverse(kin: ArmKin) -> tuple[np.ndarray, list[str], np.ndarray]:
+    """站立→俯卧 = prone2stand（匍匐→站立）的时间倒序逆运动。
+
+    直接把 p2s 的 qpos/stage 反序，不做任何重新 IK：
+      - 首帧 = p2s 末帧（站立，x≈-0.677 脚掌钉地点）；
+      - 末帧 = p2s 首帧 = p2_cycle[0]（俯卧，x=0）—— 硬性衔接；
+      - 同一条轨迹倒放，自碰/穿地/柔顺判据与 p2s 完全一致（已验证 PASS）。
+    kin 参数保留以统一调用接口（此路径不需要重新求解）。
+    """
+    if not P2S.is_file():
+        raise SystemExit(f"[ERR] 缺 {P2S}，先跑 python scripts/armcrawl_prone2stand.py")
+    d = np.load(P2S)
+    q = np.asarray(d["qpos"], dtype=np.float64)[::-1].copy()
+    stage = [str(s) for s in d["stage"]][::-1]
+    pr = np.load(CYCLE)["qpos"][0].copy()
+    # 末帧硬性对齐到爬行首帧（p2s 首帧本就等于它，这里显式断言防上游改动）
+    err = float(np.abs(q[-1] - pr).max())
+    if err > 1e-9:
+        raise SystemExit(f"[ERR] 逆运动末帧与 p2_cycle[0] 差 {err:.6f}，"
+                         "检查 prone2stand.npz 首帧是否被改过")
+    return q, stage, pr
 
 
 def build(kin: ArmKin, stand_frames=N_STAND, squat_frames=N_SQUAT,
@@ -189,14 +215,21 @@ def render_all(kin: ArmKin, qpos: np.ndarray) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="站立→俯卧首帧几何过渡")
+    ap = argparse.ArgumentParser(description="站立→俯卧首帧几何过渡（默认=prone2stand 逆运动）")
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--legacy", action="store_true",
+                    help="用旧版正向几何生成（站立→深蹲→放平），默认逆运动")
     ap.add_argument("--base-hump", type=float, default=BASE_HUMP)
     args = ap.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
     kin = ArmKin()
-    q, stage, pr = build(kin, base_hump=args.base_hump)
+    if args.legacy:
+        print("[s2p] 用 --legacy 正向几何生成")
+        q, stage, pr = build(kin, base_hump=args.base_hump)
+    else:
+        print("[s2p] 用 prone2stand 逆运动（时间倒序，末帧=爬行首帧）")
+        q, stage, pr = build_inverse(kin)
     np.savez(OUT / "stand2prone.npz", qpos=q, dt=DT, stage=np.array(stage))
     txt, ok = check(kin, q, stage)
     (OUT / "stand2prone_report.txt").write_text(txt + "\n", encoding="utf-8")

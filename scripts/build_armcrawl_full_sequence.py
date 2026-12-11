@@ -6,15 +6,16 @@
     python scripts/build_armcrawl_full_sequence.py --no-render  # 只出 npz + 报告
 
 输入（logs/prone_armcrawl/，均由 scripts/armcrawl_*.py 生成）：
-    stand2prone.npz   174 帧  站立 → 俯卧（末帧姿态锚点 A）
+    stand2prone.npz   243 帧  站立 → 俯卧（**prone2stand 的时间倒序逆运动**，
+                              2026-12-11 起；基座 x: -0.677 → 0，末帧=p2首帧）
     p2_cycle.npz      100 帧  俯卧爬行一周期，基座 x: 0 → 0.792（末帧姿态 A'，
                               与 A 差 6.2° 左腿相位 —— 周期不完全闭合）
     prone2stand.npz   243 帧  俯卧 → 站立（SPEEDUP=2 提速版），基座 x: 0 → -0.677
 
 串联逻辑（关键：脚位/手位在接缝处必须对齐）
 ------------------------------------------------
-  S2P   : 原样，x 0 → 0（站立→俯卧），末帧 = 姿态锚点 A。
-  CRAWL : 丢掉首帧（= S2P 末帧，避免 20ms 定格），x 0 → 0.792，
+  S2P   : 原样，x -0.677 → 0（站立→俯卧，起身段的镜像），末帧 = 姿态锚点 A。
+  CRAWL : 首帧保留（= S2P 末帧，逐元素相同），x 0 → 0.792，
           末帧姿态 A'（左腿相位比 A 后 6.2°）。
   BLEND : 6 帧 smootherstep 把 A' 的关节角过渡到 P2S 首帧姿态 A。
           基座 x 保持 0.792（两端一致），quat 一致（都是俯卧）。
@@ -22,8 +23,15 @@
           手 x≈0.84/1.24 —— 与 CRAWL 末帧脚 x≈0.09/0.12、手 x≈0.85/1.25
           精确对齐（脚差 2~3cm、手差 8mm）。末帧在 x≈0.115 站立。
 
-  最终序列：站立(x=0) → 俯卧 → 爬行 0.792m → 起身站立(x=0.115)。
-  净位移 0.115m = 爬行前进 0.792 - 起身时腰/脚后撤 0.677（起身动作本身往后收）。
+  最终序列：站立(x=-0.677) → 俯卧 → 爬行 0.792m → 起身站立(x=0.115)。
+  净位移 0.792m = 爬行前进 0.792（S2P 与 P2S 互逆，站立起点 -0.677、终点 0.115，
+  两段过渡水平位移相互抵消；总位移就是爬行段本身）。
+
+严格自检：逐帧 mj_forward（mj_kinematics 不更新 ncon 会漏检自碰），
+  非相邻 geom 接触对 0、穿地分段判据、关节限位、max|Δq|<12°/帧。
+  接缝 C0 残差单独报告。
+
+产物：logs/armcrawl_full_sequence.npz / _report.txt / full_seq_side.gif / _3q.gif / _keyframes.png
 
 严格自检：逐帧 mj_forward（mj_kinematics 不更新 ncon 会漏检自碰），
   非相邻 geom 接触对 0、穿地 zmin>=-6mm、关节限位、max|Δq|<12°/帧。

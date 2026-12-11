@@ -7,12 +7,21 @@
 
 | 阶段 | 参考键 | 任务 ID | 帧数 / 时长 | 出生 z | 参考 x |
 |---|---|---|---|---:|---|
-| 站立→俯卧首帧 | `stand2prone/*` | `Elf3-Stand2Prone` / `-Play` | 174 / 3.46 s | 1.034 m | 固定 0 |
+| 站立→俯卧首帧（prone2stand 逆运动） | `stand2prone/*` | `Elf3-Stand2Prone` / `-Play` | 243 / 4.86 s | 1.034 m | -0.677 → 0 |
 | 匍匐爬行 0.40 m/s | `armcrawl/*` | `Elf3-Armcrawl` / `-Play` | 100 / 1.98 s | 0.300 m | 0 → 0.792 m |
 | 匍匐→站立（双脚钉死+重心四点区内+3次手撑，2× 提速） | `prone2stand/*` | `Elf3-Prone2Stand` / `-Play` | 243 / 4.86 s | 0.300 m | 固定 0 |
 
 三段可无缝串联：`stand2prone` 末帧 = `armcrawl` 首帧 = `prone2stand` 首帧；
 `prone2stand` 末帧回到站立（= `stand2prone` 首帧）。但训练时是三个独立任务。
+
+### 站立→俯卧 = 匍匐→站立的逆运动（2026-12-11 起）
+`stand2prone.npz` **直接取 `prone2stand.npz` 的时间倒序**（`scripts/armcrawl_stand2prone.py`
+默认路径，旧正向几何生成保留在 `--legacy`）。243 帧 / 4.86s，与起身段严格镜像：
+- 首帧 = p2s 末帧 = 站立（x=-0.677，脚掌钉地点）；
+- **末帧 = p2s 首帧 = `p2_cycle[0]`（匍匐爬行首帧），逐元素误差 0.000000** —— 满足
+  「站立→俯卧末帧与爬行首帧一致」硬性衔接；
+- 同一轨迹倒放，自碰 0 / 穿地 0 / max|Δq| 9.50°/帧 与 p2s 完全一致。
+- 依赖顺序：先跑 `armcrawl_prone2stand.py`，再跑本脚本（本脚本读 p2s 并断言末帧）。
 
 ### 匍匐→站立的结构（双脚钉死 + 双手撑地交替后撤 + 躯干抬起）
 `prone2stand.npz` 的 `stage` 字段标记四段：
@@ -78,7 +87,7 @@ max|Δq| 9.41→4.80°/帧、max|Δ²q| 9.42→1.30°/帧²；`SPEEDUP=2` 抽帧
 | 维度 | armcrawl（快速爬行） | stand2prone（站→俯） | prone2stand（匍→站，2×提速） |
 |---|---|---|---|
 | 任务 ID | `Elf3-Armcrawl` | `Elf3-Stand2Prone` | `Elf3-Prone2Stand` |
-| 参考帧 | 100 / 1.98s | 174 / 3.46s | 243 / 4.86s |
+| 参考帧 | 100 / 1.98s | 243 / 4.86s（p2s逆运动） | 243 / 4.86s |
 | 出生 | 俯卧 z=0.30 | 站立 z=1.034 | 俯卧 z=0.30 |
 | 残差 clip 腿/腰/臂 | 0.40 / 0.20 / **0.45** | 0.30 / 0.15 / 0.30 | 0.30 / 0.15 / **0.25** |
 | traj_track σ / w | 0.35 / 1.5 | 0.40 / 2.0 | 0.35 / 2.0 |
@@ -115,12 +124,13 @@ python scripts/build_armcrawl_full_sequence.py
 # -> logs/armcrawl_full_sequence.npz / _report.txt / full_seq_{side,3q}.gif / full_seq_keyframes.png
 ```
 
-- 结果 **522 帧 / 10.44s**：站立(x=0)→俯卧(3.46s)→爬行 0.792m→起身→站立(x=0.115)。
-- 接缝：`stand2prone` 末 = `armcrawl` 首（逐元素相同，跳变 0°）；`armcrawl` 末与
+- 结果 **591 帧 / 11.82s**：站立(x=-0.677)→俯卧(x=0, 4.86s)→爬行 0.792m→起身→站立(x=0.115)。
+- 接缝：`stand2prone`（逆运动）末 = `armcrawl` 首（逐元素相同，跳变 0°）；`armcrawl` 末与
   `prone2stand` 首有 6.2° 左腿相位差，用 6 帧 blend 过渡（跳变 0.46°）；整段
   `prone2stand` 平移 +0.792m 接在爬行终点后（脚/手位对齐）。
 - 自检 PASS：自碰 0、穿地 0（armcrawl 段腕 -3.5/上臂 -8mm，其余 -6mm）、
-  max|Δq| 9.50°/帧、站立首尾姿态一致。
+  max|Δq| 9.50°/帧、站立首尾姿态一致。S2P 与 P2S 互逆，两段水平位移抵消，
+  总净位移 0.792m 即爬行段前进量。
 - 该序列是**几何/可视化产物**，用于回放验证与网页 motion；训练仍是三个独立任务
   （串联后单一 checkpoint 不现实：观测语义不同、起身非对称、时长 10s 采样效率低）。
 
