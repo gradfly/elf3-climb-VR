@@ -26,6 +26,7 @@ from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.tasks.velocity import mdp
 from mjlab.terrains import TerrainEntityCfg
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
+from mjlab.utils.spec_config import CollisionCfg
 from mjlab.viewer import ViewerConfig
 
 from . import armcrawl_mdp as A
@@ -232,6 +233,25 @@ def armcrawl_env_cfg(play: bool = False, key: str = KEY_CRAWL):
     )
     cfg.scene.sensors = ()
     cfg.commands = {}
+
+    # ⚠️ 碰撞体必须整份启用（2026-12-11 实测第二个根因）：
+    # robot_cfg 的 FOOT_COLLISION 只匹配 `^[lr]_foot[1-7]_collision$`，而 CollisionCfg
+    # 默认 disable_other_geoms=True —— 37 个碰撞 geom 里**手/肘/腕/膝/躯干/头的 23 个
+    # contype/conaffinity 被清零**。站立/下蹲只靠脚所以没事，但俯卧撑起（p2s/s2p 末段/
+    # 爬行）必须靠手和膝支撑，零残差诊断里机器人直接塌穿地面（z 0.30 → -0.038）。
+    # 这里对 armcrawl 全部任务覆盖成「所有 *_collision geom 与地面碰撞、无自碰撞」，
+    # 与足底原语义一致（contype=0/conaffinity=1/condim=3/priority=1/friction=0.6）。
+    robot_ent = cfg.scene.entities["robot"]
+    robot_ent.collisions = (
+        CollisionCfg(
+            geom_names_expr=(r".*_collision$",),
+            contype=0,
+            conaffinity=1,
+            condim=3,
+            priority=1,
+            friction=(0.6,),
+        ),
+    )
 
     # 参考 + 残差 clip 按段差异化（用户 2026-12-11「分别设计训练策略」）：
     #   armcrawl   : 腿 0.40 / 腰 0.20 / 臂 0.45 —— 大幅摆臂摆腿提高爬行速度
