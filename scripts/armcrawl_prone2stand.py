@@ -642,19 +642,28 @@ def render_all(kin: ArmKin, qpos: np.ndarray, stage: list[str]) -> None:
 
 
 def main() -> int:
+    global SPEEDUP
     ap = argparse.ArgumentParser(description="匍匐→站立（人体起身）过渡")
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--speedup", type=int, default=SPEEDUP,
+                    help="时间压缩倍率（默认 2 = 243 帧/4.86s 提速版；"
+                         "1 = 原速 486 帧/9.72s，max|Δq| 4.80°/帧，更容易物理跟踪）")
+    ap.add_argument("--out", default=None,
+                    help="输出 npz 路径（默认 logs/prone_armcrawl/prone2stand.npz）")
     args = ap.parse_args()
+
+    SPEEDUP = max(1, int(args.speedup))
 
     OUT.mkdir(parents=True, exist_ok=True)
     kin = ArmKin()
     q, stage, ends = build(kin)
-    np.savez(OUT / "prone2stand.npz", qpos=q, dt=DT,
+    out_npz = Path(args.out) if args.out else OUT / "prone2stand.npz"
+    np.savez(out_npz, qpos=q, dt=DT,
              stage=np.array(stage), ends=np.array(ends))
     txt, ok = check(kin, q, stage, ends)
     (OUT / "prone2stand_report.txt").write_text(txt + "\n", encoding="utf-8")
     print(txt)
-    print(f"-> {OUT / 'prone2stand.npz'}")
+    print(f"-> {out_npz}")
     print(f"-> {OUT / 'prone2stand_report.txt'}")
     if not args.no_render:
         render_all(kin, q, stage)

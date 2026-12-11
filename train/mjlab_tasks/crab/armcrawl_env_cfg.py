@@ -225,11 +225,13 @@ def armcrawl_env_cfg(play: bool = False, key: str = KEY_CRAWL):
     # 参考 + 残差 clip 按段差异化（用户 2026-12-11「分别设计训练策略」）：
     #   armcrawl   : 腿 0.40 / 腰 0.20 / 臂 0.45 —— 大幅摆臂摆腿提高爬行速度
     #   stand2prone: 腿 0.30 / 腰 0.15 / 臂 0.30 —— 受控下落，不需大残差
-    #   prone2stand: 腿 0.30 / 腰 0.15 / 臂 0.25 —— 起身手撑地，臂残差过大会甩离支撑区
+    #   prone2stand: 腿 0.40 / 腰 0.20 / 臂 0.40 —— 2026-12-11 第三轮：参考降回 1× 速
+    #                (486 帧/9.72s) 后同步放大残差；原 0.30/0.15/0.25 在 2× 速参考下
+    #                撑地力矩不够，策略只会把机体翻面（朝向误差稳定 125°）。
     clip = {
         KEY_CRAWL: (0.40, 0.20, 0.45),
         KEY_S2P: (0.30, 0.15, 0.30),
-        KEY_P2S: (0.30, 0.15, 0.25),
+        KEY_P2S: (0.40, 0.20, 0.40),
     }[key]
     cfg.actions["joint_pos"] = TrajTrackActionCfg(
         entity_name="robot",
