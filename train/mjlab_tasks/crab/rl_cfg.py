@@ -194,18 +194,21 @@ def elf3_stand2prone_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
 
 
 def elf3_prone2stand_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
-    """匍匐→站立 PPO（参考 prone2stand/*，SPEEDUP=2 后 243 帧/4.86s）。
+    """匍匐→站立 PPO（参考 prone2stand/*，2026-12-11 第三轮起为 1x 速 486 帧/9.72s）。
 
     与 stand2prone 的差别：
     * num_steps_per_env 32→**40**：回合 4.86s≈243 步，40 步覆盖 ~16%，
       起身全程是「手交替后撤 → 重心过脚 → 站起」的连续失衡/再平衡，
       rollout 太短采不到完整的手→脚支撑切换；
-    * init_std 0.8→**0.7**：起身是三段里最易失衡的，开局动作噪声过大会
-      直接把重心甩出四点支撑区，收敛到「先摔再学」；
-    * max_iterations 4000→**6000**：非对称起身 + 提速 2 倍，采样难度更高。
+    * init_std 0.8→**0.25**（2026-12-11 第四轮实测调小）：前三轮 0.7 时
+      **开局 0.5 s 内必翻面**（朝向误差稳定 124~126°、episode 卡 24 帧、
+      traj_z_far 每轮杀），根因是出生姿态本身就是最不稳定的俯卧手撑姿，
+      初始动作噪声 × 残差 clip(±0.4 rad) 直接把它推翻，策略连「保持俯卧」
+      都学不到就死掉。s2p 从站立起步所以 0.8 无妨，p2s 必须小噪声起步。
+    * max_iterations 4000→**6000**（命令行可覆盖）：非对称起身采样难度更高。
     """
     cfg = elf3_stand2prone_ppo_runner_cfg()
-    cfg.actor.distribution_cfg["init_std"] = 0.7
+    cfg.actor.distribution_cfg["init_std"] = 0.25
     cfg.num_steps_per_env = 40
     cfg.max_iterations = 6000
     cfg.experiment_name = "elf3_prone2stand"
