@@ -383,12 +383,12 @@ export class LiveDriver {
       this.hooks.onState?.(s);
     }
   }
-  _fail(msg) {
+  _fail(msg, hudLines = null) {
     this._setState('error');
     this._note(`实时镜像不可用：${msg}`, true);
-    this.toast(msg, 6000);
-    postLog({ tag: 'error', msg });
-    this.hud.set(['实时镜像 · 错误', msg.slice(0, 40), '按 X 重试 / 退出 VR 重试']);
+    this.toast(msg, 9000);
+    postLog({ tag: 'error', msg, ua: navigator.userAgent });
+    this.hud.set(hudLines || ['实时镜像 · 错误', msg.slice(0, 40), '按 X 重试 / 退出 VR 重试']);
   }
   _note(text, alsoToast = false) {
     if (text === this.lastNote) return;
@@ -476,7 +476,34 @@ export class LiveDriver {
         return false;
       }
       if (R.bodyNonNull === 0 || !R.discoverOk) {
-        this._fail('未检测到全身追踪数据：确认 PICO 4 Ultra + 体感追踪器（2 脚踝 + 1 腰）已配对校准，且用 PICO 浏览器打开');
+        // 三种完全不同的原因，不能笼统报「未检测到全身追踪数据」—— 那会把人引去
+        // 反复检查追踪器，而真实原因往往是浏览器压根没授予 body-tracking 特性。
+        const granted = (R.sessionFeatures || []).includes('body-tracking');
+        const ua = navigator.userAgent;
+        const browser = (ua.match(/PicoBrowser\/([\d.]+)/) || [])[1] || '未知';
+        const os = (ua.match(/OS([\d.]+)/) || [])[1] || '未知';
+        let msg, lines;
+        if (!granted) {
+          // 消费版 PICO 4 Ultra 默认不授予 body-tracking，但官方支持「企业服务激活」解锁：
+          // 设置 → 通用 → 关于本机 → 企业服务激活（企业用户）。不要再把人引去反复检查追踪器。
+          msg = `浏览器未授予 body-tracking 特性（PicoBrowser ${browser} / OS ${os}）。`
+            + '这是 PICO 的企业功能，与追踪器无关：请在头显「设置 → 通用 → 关于本机 → 企业服务激活（企业用户）」'
+            + '登录企业账号激活（或先在 PICO 企业服务官网绑定设备序列号，联网后弹窗激活），并把 PICO 浏览器升到最新。'
+            + '激活后重开 ?probe=1，确认 logs/live-*.jsonl 的 enabledFeatures 里出现 body-tracking。';
+          lines = ['实时镜像 · 错误', '未授予 body-tracking', `PicoBrowser ${browser}`,
+            `OS ${os}`, '设置→通用→关于本机', '企业服务激活(企业用户)', '详见 logs/live-*.jsonl'];
+        } else if (R.bodyNonNull === 0) {
+          msg = 'body-tracking 已授予，但 XRFrame.body 恒为 null：'
+            + '请确认 3 个追踪器已配对，并在「体感追踪器」App 里完成校准。';
+          lines = ['实时镜像 · 错误', 'body 已授予但为 null', `PicoBrowser ${browser}`,
+            '检查追踪器配对/校准', '按 X 重试 / 退出 VR'];
+        } else {
+          msg = `读到了 XRBody，但关节名映射失败（暴露 ${R.keys.length} 个 key，scheme=${R.scheme}）。`
+            + '把 logs/live-*.jsonl 里 probe 段的 keys 发我，需要补关节名映射表。';
+          lines = ['实时镜像 · 错误', '关节名映射失败', `keys=${R.keys.length}`,
+            `scheme=${R.scheme}`, '见 logs/live-*.jsonl', '按 X 重试 / 退出 VR'];
+        }
+        this._fail(msg, lines);
         return false;
       }
       this.bodyTracker.setTrackingHz(R.jointHz);

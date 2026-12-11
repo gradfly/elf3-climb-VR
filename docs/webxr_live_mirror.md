@@ -131,7 +131,9 @@ T-pose 会在标定瞬间把 `shoulder_x` 顶到限位上界。
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| 「未检测到全身追踪数据」 | 确认 PICO 4 Ultra + **PICO 浏览器** + 追踪器（2 脚踝 + 1 腰）已在「体感追踪器」App 配对校准 |
+| 「未授予 body-tracking」 | **不是追踪器的问题，也不一定要换企业版头显**。`requestSession` 的 `optionalFeatures` 里带了 `body-tracking`，但浏览器没授予（`session.enabledFeatures` 里没有它），于是 `XRFrame.body` 恒为 null。全身追踪是 PICO 的**企业服务**：企业版出厂即有；消费版 PICO 4 Ultra 可在头显「**设置 → 通用 → 关于本机 → 企业服务激活（企业用户）**」登录企业账号激活（或在 PICO 企业服务官网用**设备序列号**绑定后联网激活）。详见 §8「企业服务激活解锁 WebXR 全身追踪」 |
+| 「body-tracking 已授予但 XRFrame.body 恒为 null」 | 特性给到了但没数据 → 确认 3 个追踪器已配对，并在「体感追踪器」App 完成校准 |
+| 「关节名映射失败」 | 读到了 `XRBody` 但关节名不在两套别名表里 → 把 `logs/live-*.jsonl` 里 `probe.keys` 发出来，补映射表 |
 | 标定连续失败 | 站定别动；重新做一次「体感追踪器」App 的校准；确认脚踝追踪器没被裤子遮住 |
 | 手臂不动 / 僵硬 | P0 探测发现手臂关节没融合手柄 → 自动启用 `gripSpace` 兜底（`LiveDriver._gripFallback`），日志里有 `armFusedLikely:false` |
 | 关节数据只有 30 Hz | 平滑层自动把 One-Euro `minCutoff` 降到 0.5，并做短时保持 |
@@ -154,6 +156,31 @@ T-pose 会在标定瞬间把 `shoulder_x` 顶到限位上界。
 - 保持 `?xrss=1`、`?ffr=0.5`：PICO 上 `xrss=0.8` 会全黑、`ffr=1` 会单眼丢几何。
 - 真机 P0 探测（关节名方案 / 刷新率 / 手臂是否融合）**尚未在头显上实测**，
   `body.js` 的两套别名表（WebXR 84 名 / PICO 24 枚举 / 数字索引）是按公开资料预置的。
+### 企业服务激活解锁 WebXR 全身追踪（消费版 PICO 4 Ultra）
+
+**结论：消费版不用换头显，激活企业服务即可拿到 `body-tracking`。** 这是 PICO 官方能力，NVIDIA
+IsaacCapture 文档（2026-07 PR #804）也写明：消费版 PICO 4 Ultra 默认不授予 WebXR body tracking，
+但可通过企业激活获得；企业版出厂即有。
+
+- 激活入口（本机已有该选项）：头显「**设置 → 通用 → 关于本机 → 企业服务激活（企业用户）**」。
+- 两条激活路径（PICO 企业服务隐私协议原文）：
+  1. 在 **PICO 企业服务官网**绑定设备**序列号** → 设备联网 → 弹出激活窗口点激活；
+  2. 设备联网 → 登录**购买企业服务时的账号** → 上述入口激活。
+- 前提：需要一个 **PICO 企业账号**。个人用户也能办 —— PICO 服务协议原文：「您可以创建一个
+  PICO 个人账号，并登录 PICO 企业服务官网创建企业账户」；企业应用套件 / 企业 SDK / 大空间方案
+  对所有企业设备**免费**，只有设备管理平台（批量部署）才收费，本项目用不到。
+- ⚠️ **副作用提醒**：PICO 服务协议写明「企业版设备一旦激活，即开启企业服务功能，该设备不再提供
+  个人用户服务功能」。消费版绑定序列号激活后是否同样失去个人商店服务，协议未明示，激活前请向
+  PICO 客服确认清楚。如果只是做本项目开发、不依赖个人商店内容，通常可接受。
+- 顺手把 **PICO 浏览器升到最新**（NVIDIA 早期文档曾要求 ≥ 4.0.40；实测机 `PicoBrowser/4.0.38`
+  + `OS 5.15.8` 在**未激活**时 `enabledFeatures` 只有 `viewer/local/bounded-floor/local-floor`，
+  拿不到 `body-tracking`，这是激活状态而非版本本身的问题）。
+- 激活后验证：重开 `?probe=1`，看 `logs/live-*.jsonl` 的 `xr-enter.enabledFeatures` 是否出现
+  `body-tracking`；出现后再做常规 P0 探测（关节名 / 刷新率 / 手臂融合）。
+
+**只有设备无法完成企业激活**（拿不到企业账号、PICO 不给个人开通）时才需要退路：① 换
+PICO 4 Ultra Enterprise；② 走 PICO 互联把动捕数据传到 PC，由 PC 侧 Unity/OpenXR 读 24 关节
+再转发给网页 —— 需新增实时通道，超出当前功能边界。
 
 ---
 
