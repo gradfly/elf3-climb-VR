@@ -42,11 +42,14 @@ TASK_KEY = "armcrawl"
 KEY_CRAWL = "armcrawl"
 KEY_S2P = "stand2prone"
 KEY_P2S = "prone2stand"
+# 匍匐转向三任务（scripts/armcrawl_turn.py 生成的 turn_{mode}.npz）
+KEY_TURN = ("armcrawl_straight", "armcrawl_left", "armcrawl_right")
+ALL_KEYS = (KEY_CRAWL, KEY_S2P, KEY_P2S) + KEY_TURN
 PUSH = os.environ.get("ELF3_ARMCRAWL_PUSH", "1") not in ("0", "false", "False")
 
 
-def _build_observations(cfg) -> None:
-    """actor 134 维：与 crawl-omni 同布局，便于复用部署侧拼装代码。"""
+def _build_observations(cfg, key: str = KEY_CRAWL) -> None:
+    """actor 134 维；转向任务额外 +2 维 heading_err sincos = 136 维。"""
     a = cfg.observations["actor"].terms
     actor = {
         "base_lin_vel": ObservationTermCfg(
@@ -72,6 +75,10 @@ def _build_observations(cfg) -> None:
             func=A.base_xy_err, noise=Unoise(n_min=-0.01, n_max=0.01)),
         "traj_progress": ObservationTermCfg(func=S.traj_progress_sincos),
     }
+    # 转向任务：+2 维「机体航向 vs 参考航向」的 sincos，让策略知道该往哪转。
+    # 直行/过渡任务保持 134 维不变（部署侧 obs 拼装零改动）。
+    if key in KEY_TURN:
+        actor["heading_err"] = ObservationTermCfg(func=A.heading_err_sincos)
     cfg.observations["actor"].terms = actor
 
     critic = dict(actor)
@@ -107,13 +114,20 @@ def _build_rewards(cfg, key: str = KEY_CRAWL) -> None:
     """
     r = cfg.rewards
     r.clear()
-    if key == KEY_CRAWL:
+    if key == KEY_CRAWL or key in KEY_TURN:
+        # 直行/左转/右转共用爬行奖励骨架；转向任务额外加 heading_track。
+        is_turn = key in KEY_TURN
         r["traj_track"] = RewardTermCfg(func=S.traj_track, weight=1.5, params={"sigma": 0.35})
         r["leg_track"] = RewardTermCfg(func=S.traj_track, weight=2.0,
                                        params={"sigma": 0.30, "legs_only": True})
         r["height_track"] = RewardTermCfg(func=S.height_track, weight=1.5, params={"sigma": 0.06})
         r["up_track"] = RewardTermCfg(func=S.up_track, weight=1.5, params={"sigma": 0.25})
+        # xy_track 跟随圆形弧参考（每个 env 已按自身出生点归零），转向照常开。
         r["xy_track"] = RewardTermCfg(func=A.xy_track, weight=1.0, params={"sigma": 0.12})
+        if is_turn:
+            # 核心新增：机体朝向必须跟参考弧线一致，否则只会平移打滑不转向。
+            r["heading_track"] = RewardTermCfg(func=A.heading_track, weight=2.0,
+                                               params={"sigma": 0.20})
         rate_penalty = -0.02
     elif key == KEY_S2P:
         r["traj_track"] = RewardTermCfg(func=S.traj_track, weight=2.0, params={"sigma": 0.40})
@@ -150,7 +164,7 @@ def _build_terminations(cfg, key: str = KEY_CRAWL) -> None:
     # 参考一周期 0.80 m，容差 1.0 m；完全不走原位比划不会被这条杀掉
     # （靠 xy_track 惩罚），但明显冲过头会终止。
     # 过渡段参考 x 固定，物理推挤造成的水平漂移不能当跑飞终止。
-    if key == KEY_CRAWL:
+    if key == KEY_CRAWL or key in KEY_TURN:
         t["traj_xy_far"] = TerminationTermCfg(func=A.traj_xy_far,
                                                params={"max_dist": 1.0})
 
@@ -191,8 +205,8 @@ def _set_init_pose(cfg, key: str = KEY_CRAWL) -> None:
 
 
 def armcrawl_env_cfg(play: bool = False, key: str = KEY_CRAWL):
-    if key not in (KEY_CRAWL, KEY_S2P, KEY_P2S):
-        raise ValueError(f"未知参考键 {key}，只能是 {KEY_CRAWL} / {KEY_S2P} / {KEY_P2S}")
+    if key not in ALL_KEYS:
+        raise ValueError(f"未知参考键 {key}，只能是 {ALL_KEYS}")
     cfg = crab_env_cfg(play=play)
 
     cfg.scene.terrain = TerrainEntityCfg(
@@ -226,7 +240,7 @@ def armcrawl_env_cfg(play: bool = False, key: str = KEY_CRAWL):
         arm_clip_rad=clip[2],
     )
 
-    _build_observations(cfg)
+    _build_observations(cfg, key)
     _build_rewards(cfg, key)
     _build_terminations(cfg, key)
     _retune_events(cfg, play)
@@ -256,10 +270,15 @@ def armcrawl_env_cfg(play: bool = False, key: str = KEY_CRAWL):
 
 def armcrawl_task_meta(key: str = KEY_CRAWL) -> dict:
     traj = load_traj(REF_TABLE, key)
-    desc = ("脚掌内侧支撑大幅摆动爬行 0.40 m/s" if key == KEY_CRAWL
-            else "站立→俯卧首帧过渡（3.48s，末端接 armcrawl 首帧）"
-            if key == KEY_S2P else
-            "匍匐→预备→站立两阶段过渡（3.98s）")
+    if key in KEY_TURN:
+        _turn_desc = {"armcrawl_straight": "直行", "armcrawl_left": "左转(R=2m,22.7°/周期)",
+                      "armcrawl_right": "右转(R=2m,22.7°/周期)"}[key]
+        desc = f"匍匐{_turn_desc}（heading 观测+奖励，obs 136维）"
+    else:
+        desc = ("脚掌内侧支撑大幅摆动爬行 0.40 m/s" if key == KEY_CRAWL
+                else "站立→俯卧首帧过渡（prone2stand 逆运动，4.86s）"
+                if key == KEY_S2P else
+                "匍匐→站立两阶段过渡（2×提速，4.86s）")
     return dict(which=key, desc=desc,
                 frames=traj.T, duration=traj.duration,
                 z0=float(traj.z[0].cpu()), z_end=float(traj.z[-1].cpu()),

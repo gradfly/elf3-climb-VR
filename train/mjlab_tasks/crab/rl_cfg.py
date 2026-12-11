@@ -162,6 +162,20 @@ def elf3_armcrawl_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
     return cfg
 
 
+def elf3_armcrawl_turn_ppo_runner_cfg(mode: str = "straight") -> RslRlOnPolicyRunnerCfg:
+    """匍匐转向（直行/左转/右转）PPO 配置。
+
+    与直线 armcrawl 同结构，但多一路 heading_track 奖励与 +2 维 heading 观测；
+    转向要学左右不对称的残差协调，采样难度更高 → iter 8000→10000、
+    init_std 0.8→0.75（防开局乱甩破坏支撑）。三段可独立起实验目录。
+    """
+    cfg = elf3_armcrawl_ppo_runner_cfg()
+    cfg.actor.distribution_cfg["init_std"] = 0.75
+    cfg.max_iterations = 10000
+    cfg.experiment_name = f"elf3_armcrawl_{mode}"
+    return cfg
+
+
 def elf3_stand2prone_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
     """站立→俯卧过渡 PPO（参考 stand2prone/*，174 帧/3.46s）。
 

@@ -3,6 +3,9 @@
 三段参考**共用一张表** `train/assets/ref_tables/armcrawl_ref_v1.npz`，但用**不同键组**，
 训练任务、出生姿态、奖励侧重、checkpoint、实验目录全部独立，互不覆盖。
 
+> 匍匐「前进/左转/右转」的转向参考 + heading 观测 + 训练策略见 [`armcrawl_turn.md`](armcrawl_turn.md)
+> （三个独立任务 `Elf3-Armcrawl-{Straight,Left,Right}`，obs 136 维）。真机遥控接线仍待实现。
+
 ## 键组与任务对照
 
 | 阶段 | 参考键 | 任务 ID | 帧数 / 时长 | 出生 z | 参考 x |

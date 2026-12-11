@@ -1,0 +1,117 @@
+# 匍匐「前进 / 左转 / 右转」参考轨迹与训练策略
+
+> 日期：2026-12-11
+> 目标：为匍匐模式真机遥控前进/左转/右转提供**训练侧基础**（参考轨迹 + heading 观测 + 奖励 + 任务注册）。
+> ⚠️ 本文只覆盖「训练策略」层。真机 Mod（`com.bxi.armcrawl_actions`）与遥控器接线**尚未实现**，见文末。
+
+## 1. 为什么要重训（现有策略不能转向）
+
+调研结论（`armcrawl_env_cfg.py` / `armcrawl_ref_v1.npz`）：
+- armcrawl 观测 134 维**无任何 command / heading / 转向输入**，`cfg.commands={}`；
+- 参考表 `armcrawl/xy` 是固定直线（x 0→0.792，y 恒 0）；
+- `up_track` 只看 up 向量，俯卧时 up 恒竖直，转 yaw 不改变 up → 策略学不到转向。
+
+所以必须加「航向」观测 + 带航向的参考轨迹 + 对应奖励，然后重训。
+
+## 2. 转向轨迹生成器
+
+`scripts/armcrawl_turn.py`：把已验证的直线轨迹 `p2_cycle.npz` 做**刚体变换**成三条：
+
+| mode | 半径 | 末航向 | 说明 |
+|---|---|---|---|
+| straight | ∞ | 0° | 原直线（x 0→0.792） |
+| left | 2.0 m | +22.69° | 逆时针弧 |
+| right | 2.0 m | -22.69° | 顺时针弧 |
+
+做法：每帧把整机绕世界 Z 转 yaw(t)=±s/R，基座平移到半径 R 圆弧；**关节角 q[7:38] 不动**。
+好处：自碰/穿地/关节限位/max|Δq| 与直线逐帧完全一致（实测 selfcol 0、穿地 0、7.98°/帧）。
+
+产物：`logs/prone_armcrawl/turn_{mode}.npz`，含 `qpos[T,38]` / `heading[T]`（弧度）/ `dt` / `meta`。
+`heading` 与四元数严格一致（见第 4 节的坑）。
+
+**局限（如实记录）**：刚体旋转让支撑手/脚世界落点划弧（非重新 IK 钉地），转向相有轻微支撑点漂移。
+这是给 RL 的运动骨架——意图（航向）由参考给，四肢差速协调由残差策略在闭环里学；
+不指望开环轨迹本身物理精确。一周期只转 22.7°，真机连续按转向键即可累积大转弯。
+
+## 3. 参考表与观测
+
+`build_armcrawl_ref.py` 新增三组键 `armcrawl_{straight,left,right}/*`，每条带 `heading[T]` 字段
+（直行/过渡表该字段填 0，老表零改动兼容）。
+
+`traj_ref.py` 的 `TrajRef` 加可选 `heading`；`traj_action.py` 暴露 `ref_heading` 属性。
+
+**观测维度**：转向任务 actor = **136 维**（原 134 + `heading_err` sincos 2 维）；
+直行/三段过渡仍是 134 维。→ 转向 checkpoint 不能与它们互换。
+
+新增 2 维观测：`heading_err_sincos` = [sin(Δyaw), cos(Δyaw)]，Δyaw = 机体航向 − 参考航向。
+
+## 4. ⚠️ 关键坑：俯卧姿态的航向提取
+
+**不能用直立 yaw 公式** `atan2(2(wz+xy), 1-2(y²+z²))`：俯卧四元数 `[.707,0,.707,0]`
+时它恒返回 **180°**（实测），会让 `heading_track` 全程符号错误、策略学不到转向。
+
+正确：俯卧时**机体 +Z 轴（头顶/前进方向）指向世界 +X**，航向取该轴水平投影：
+```
+yaw = atan2(2*(y*z - w*x), 2*(x*z + w*y))    # R[:,2] 的水平分量
+```
+已用三条 turn_*.npz 验证：与 heading 字段误差 **0.0000°**。
+实现在 `armcrawl_mdp.body_yaw()`。
+
+## 5. 奖励与终止
+
+转向任务（key ∈ armcrawl_{straight,left,right}）在直线爬行奖励骨架上：
+- **新增** `heading_track`（weight 2.0, σ=0.20rad≈11°）—— 核心，逼策略让机体朝参考弧线；
+- `xy_track`（σ0.12）照常开，跟随圆弧 xy 参考；
+- `traj_track/leg_track/height_track/up_track` 同直线；
+- `action_rate_l2=-0.02`；`traj_xy_far` 终止开（1.0m）；`traj_z_far` 0.35m。
+
+## 6. 任务注册与 PPO
+
+任务 ID：`Elf3-Armcrawl-{Straight,Left,Right}`（+ `-Play`），各自独立实验目录
+`logs/rsl_rl/elf3_armcrawl_{straight,left,right}/`。
+
+PPO（`elf3_armcrawl_turn_ppo_runner_cfg`）：继承直线 armcrawl，
+`init_std` 0.8→0.75（防开局乱甩破坏支撑）、`max_iterations` 8000→10000。
+
+## 7. 训练 / 导出命令（训练机）
+
+```bash
+# 0) 参考表须含转向键（本仓库已烘焙好；换机重做则：）
+python scripts/armcrawl_turn.py && python train/assets/build_armcrawl_ref.py
+bash train/install_task.sh
+
+# 1) 冒烟
+TASK=turn_straight bash scripts/run_armcrawl_train.sh smoke
+TASK=turn_left     bash scripts/run_armcrawl_train.sh smoke
+TASK=turn_right    bash scripts/run_armcrawl_train.sh smoke
+
+# 2) 训练（TASK=turn 一次训三条）
+TASK=turn bash scripts/run_armcrawl_train.sh train
+# 或单条：TASK=turn_left bash scripts/run_armcrawl_train.sh train
+
+# 3) 导出（契约标注 turn_mode，obs 136 维）
+python train/export_onnx.py --armcrawl turn_straight --checkpoint <pt>
+python train/export_onnx.py --armcrawl turn_left     --checkpoint <pt>
+python train/export_onnx.py --armcrawl turn_right    --checkpoint <pt>
+```
+
+## 8. 真机部署仍缺的部分（下一步）
+
+本交付只到「训练策略」。要真机遥控转向还需：
+1. **新建 Mod** `com.bxi.armcrawl_actions`（照搬 `com.bxi.crawl_omni_actions`）：
+   `mod.yaml + plugin.py + state.py + 残差策略 + assets/`，`plugin.py` 里
+   `context.asset("assets/armcrawl_left.onnx")` 等。
+2. **遥控器接线**：用 `btn_10` 空闲值（1 或 9+；7 已被 crawl_omni/normal_depth 占用）
+   触发进入匍匐 Straight/Left/Right 状态，`btn_2=zero_torque` 保留急停。
+   注意：现在三策略是**独立 checkpoint**，按键切状态 = 切 ONNX 策略，不是单一条件化策略。
+3. **航向反馈真机缺口**：heading_err 需要机体航向（IMU 有），参考 heading 由帧计数查表；
+   无 odom 时 xy_track 仍退化（原地比划），转向靠 heading_track 可部分工作，但精度有限。
+4. 上机前 `ros2 topic echo /motion_commands` 实测遥控器能否输出所选 btn value
+   （`docs/squat_hw_deploy.md:156-157`）。
+
+## 9. 自检记录
+
+- 三条轨迹：自碰 0、穿地 0、max|Δq| 7.98°/帧、heading 单调、首 yaw=0 —— PASS。
+- heading 字段 vs 四元数提取：误差 0.0000°（numpy + torch 双验）。
+- 全部改动文件 Python/shell 语法检查 PASS。
+- 本机无 mjlab（在训练机），未做配置构建冒烟；语法与逻辑已核对。

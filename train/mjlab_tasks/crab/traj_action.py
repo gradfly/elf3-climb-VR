@@ -286,6 +286,17 @@ class TrajTrackAction(JointPositionAction):
         return self._traj.up[self._idx.clamp(max=self._traj.T - 1)]
 
     @property
+    def ref_heading(self) -> torch.Tensor | None:
+        """参考航向 [B]（弧度，机体绕世界 Z）；直行/过渡表无 heading 键时 None。
+
+        转向任务（armcrawl_{left,right}）用它算 heading_track 奖励与观测项，
+        让策略学到「机体该朝哪个方向」。
+        """
+        if self._traj.heading is None:
+            return None
+        return self._traj.heading[self._idx.clamp(max=self._traj.T - 1)]
+
+    @property
     def ref_pitch_deg(self) -> torch.Tensor:
         return self._traj.pitch[self._idx.clamp(max=self._traj.T - 1)]
 

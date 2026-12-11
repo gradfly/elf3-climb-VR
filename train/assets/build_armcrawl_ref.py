@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,9 @@ OUT = HERE / "ref_tables/armcrawl_ref_v1.npz"
 KEY = "armcrawl"
 KEY_S2P = "stand2prone"   # 站立→俯卧首帧过渡（与爬行 KEY 并存，互不覆盖）
 KEY_P2S = "prone2stand"   # 匍匐→预备→站立两阶段过渡（独立第三阶段）
+# 匍匐转向三模式（scripts/armcrawl_turn.py 生成 turn_{mode}.npz，带 heading）
+TURN_MODES = ("straight", "left", "right")
+TURN_SOURCES = {m: REPO / "logs" / "prone_armcrawl" / f"turn_{m}.npz" for m in TURN_MODES}
 
 # 与 crab/robot_cfg.py 的 JOINT_NAMES 完全一致（含顺序）
 JOINT_NAMES = [
@@ -95,6 +99,10 @@ def build_one(src: Path = SRC, key: str = KEY) -> dict:
     q = qpos[:, 7:36].astype(np.float32)
     z = qpos[:, 2].astype(np.float32)
     xy = qpos[:, :2].astype(np.float32)
+    # 转向轨迹带 heading [T]（机体绕世界 Z 的航向，弧度）；直行/过渡段没有该键，
+    # 用 0 兜底 —— 老表零改动继续可用。
+    heading = (np.asarray(d["heading"], dtype=np.float32) if "heading" in d
+               else np.zeros(len(q), dtype=np.float32))
 
     R = quat_to_mat(qpos[:, 3:7])
     up64 = np.einsum("tji,j->ti", R, np.array([0.0, 0.0, 1.0]))
@@ -123,7 +131,7 @@ def build_one(src: Path = SRC, key: str = KEY) -> dict:
           f"单帧最大关节跳变 {np.degrees(dq):.2f}°")
 
     return dict(
-        q=q, z=z, xy=xy, up=up, pitch=pitch, time=t,
+        q=q, z=z, xy=xy, up=up, pitch=pitch, heading=heading, time=t,
         dt=np.float32(dt), names=np.array(JOINT_NAMES),
         meta=np.array(dict(key=key, source=src.name, builder="armcrawl_ik",
                            z0=float(z[0]), z_end=float(z[-1]),
@@ -167,6 +175,17 @@ def main() -> None:
         print(f"[{KEY_P2S}] 匍匐→站立两阶段已并入（独立键组）")
     elif not args.crawl_only:
         print(f"[跳过] 找不到 {p2s}；先跑 python scripts/armcrawl_prone2stand.py")
+    # 转向三模式（独立键组 armcrawl_straight/left/right，各自带 heading 字段）
+    if not (args.s2p_only or args.p2s_only):
+        for mode in TURN_MODES:
+            src = TURN_SOURCES[mode]
+            if src.exists():
+                one = build_one(src, f"{KEY}_{mode}")
+                payload.update({f"{KEY}_{mode}/{k}": v for k, v in one.items()})
+                print(f"[{KEY}_{mode}] 转向轨迹已并入（heading "
+                      f"{math.degrees(float(one['heading'][-1])):+.1f}°）")
+            else:
+                print(f"[跳过] 找不到 {src}；先跑 python scripts/armcrawl_turn.py")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out, **payload)

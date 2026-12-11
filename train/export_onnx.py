@@ -72,6 +72,10 @@ ARMCRAWL_MODES = {
     "armcrawl": ("Elf3-Armcrawl-Play", "elf3_armcrawl", "armcrawl", None),
     "stand2prone": ("Elf3-Stand2Prone-Play", "elf3_stand2prone", "stand2prone", None),
     "prone2stand": ("Elf3-Prone2Stand-Play", "elf3_prone2stand", "prone2stand", None),
+    # 匍匐转向三模式（obs 136 维，多 heading_err sincos）
+    "turn_straight": ("Elf3-Armcrawl-Straight-Play", "elf3_armcrawl_straight", "armcrawl_straight", None),
+    "turn_left": ("Elf3-Armcrawl-Left-Play", "elf3_armcrawl_left", "armcrawl_left", None),
+    "turn_right": ("Elf3-Armcrawl-Right-Play", "elf3_armcrawl_right", "armcrawl_right", None),
 }
 
 ACTOR_OBS_TERMS_NOTE = (
@@ -171,6 +175,8 @@ def _resolve(args):
                                  "exp": exp, "armcrawl": True,
                                  "s2p": (key == "stand2prone"),
                                  "p2s": (key == "prone2stand"),
+                                 "turn_mode": (key.split("_", 1)[1]
+                                               if key.startswith("armcrawl_") else None),
                                  "ref": _ref_info(key, freeze, ARMCRAWL_REF_TABLE)}
     out = Path(args.out) if args.out else REPO / "logs/export/elf3_crab_policy.onnx"
     if not args.checkpoint:
@@ -425,6 +431,8 @@ OBS_TERM_SIZES = {
     "traj_joint_err": 29, "traj_height_err": 1, "traj_progress": 2,
     # Omni 爬行新增：基座水平位置误差 [B,2]（蹲起/保持任务不用）
     "traj_xy_err": 2,
+    # 匍匐转向新增：机体航向 vs 参考航向误差 sincos [B,2]（转向任务 obs 136 维）
+    "heading_err": 2,
 }
 
 
@@ -498,11 +506,14 @@ def _write_contract(out: Path, task: str, ckpt, obs_dim, obs_terms,
             "clip_rad：腿 0.40 / 腰 0.20 / 臂 0.45 rad，顺序与 ACTION_SCALE_MAP 一致")
         d["reference"] = armcrawl["ref"]
         d["control_dt"] = armcrawl["ref"]["dt"]
+        _turn = armcrawl.get("turn_mode")
         d["phase"] = (
-            "站立→俯卧首帧过渡（174 帧/3.46s，末端与爬行参考首帧一致）"
+            "站立→俯卧首帧过渡（prone2stand 逆运动，243 帧/4.86s）"
             if armcrawl.get("s2p") else
-            "匍匐→预备→站立两阶段过渡（199 帧/3.98s）"
-            if armcrawl.get("p2s") else "匍匐爬行周期（100 帧/1.98s）")
+            "匍匐→站立两阶段过渡（2×提速，243 帧/4.86s）"
+            if armcrawl.get("p2s") else
+            f"匍匐转向-{_turn}（100 帧/1.98s，heading 观测 136 维）"
+            if _turn else "匍匐爬行周期（100 帧/1.98s）")
         d["deploy_notes"] = [
             "单周期 100 帧 / 2.0 s，参考每周期前进 0.80 m（0.40 m/s）；"
             "每 20 ms 推进 1 帧，到 frames-1 停止推进",
@@ -517,7 +528,14 @@ def _write_contract(out: Path, task: str, ckpt, obs_dim, obs_terms,
             "触发摔倒不要 reset：冻结当前关节目标 + 阻尼下电（zero_torque, force=True）",
             "真机首跑 gain_scale=1.0（勿 0.3：策略在训练增益下学）",
         ]
-        d["observation_dim"] = 134
+        # 转向任务多 2 维 heading_err sincos → 136；其余 134。按实际观测项算。
+        d["observation_dim"] = int(obs_dim)
+        if _turn:
+            d["turn_mode"] = _turn
+            d["deploy_notes"].append(
+                f"转向模式={_turn}：参考弧线半径 2m，一周期航向变化约 ±22.7°；"
+                "部署侧须按 observation_names 拼 136 维（末尾 2 维 = heading_err sincos，"
+                "由 IMU 航向 vs 参考 heading 算得，缺 IMU 航向时转向不成立）")
     elif crawl_omni is not None:
         d["action_semantics"] = (
             "ONNX 输出是 29 维**残差**，不是关节角。"

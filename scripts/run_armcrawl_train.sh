@@ -26,7 +26,8 @@
 #   VENV=.venv         虚拟环境目录（相对仓库根）
 #   CKPT=...           play/export 时显式指定 checkpoint
 #   CR_FIX=0           设 1 把 \r 进度条转成换行
-#   TASK=armcrawl      armcrawl（默认）/ stand2prone / prone2stand / both / all3
+#   TASK=armcrawl      armcrawl（默认）/ stand2prone / prone2stand / turn / turn_left /
+#                      turn_right / turn_straight / both / all3
 #
 # 日志：~/train_armcrawl_<smoke|train>.log
 # 实验目录：logs/rsl_rl/elf3_armcrawl/<时间戳>/
@@ -79,6 +80,22 @@ case "$TASK" in
     TASKS_PLAY=("Elf3-Prone2Stand-Play")
     EXPS=("logs/rsl_rl/elf3_prone2stand")
     ;;
+  turn)
+    # 匍匐转向三任务（直行/左转/右转，obs 136 维含 heading）
+    TASKS_TRAIN=("Elf3-Armcrawl-Straight" "Elf3-Armcrawl-Left" "Elf3-Armcrawl-Right")
+    TASKS_PLAY=("Elf3-Armcrawl-Straight-Play" "Elf3-Armcrawl-Left-Play" "Elf3-Armcrawl-Right-Play")
+    EXPS=("logs/rsl_rl/elf3_armcrawl_straight" "logs/rsl_rl/elf3_armcrawl_left"
+          "logs/rsl_rl/elf3_armcrawl_right")
+    ;;
+  turn_left|turn_right|turn_straight)
+    _tm="${TASK#turn_}"
+    case "$_tm" in
+      left) _Tag=Left;; right) _Tag=Right;; straight) _Tag=Straight;;
+    esac
+    TASKS_TRAIN=("Elf3-Armcrawl-$_Tag")
+    TASKS_PLAY=("Elf3-Armcrawl-$_Tag-Play")
+    EXPS=("logs/rsl_rl/elf3_armcrawl_$_tm")
+    ;;
   all3)
     TASKS_TRAIN=("Elf3-Armcrawl" "Elf3-Stand2Prone" "Elf3-Prone2Stand")
     TASKS_PLAY=("Elf3-Armcrawl-Play" "Elf3-Stand2Prone-Play" "Elf3-Prone2Stand-Play")
@@ -86,7 +103,7 @@ case "$TASK" in
           "logs/rsl_rl/elf3_prone2stand")
     ;;
   *)
-    echo "[ERR] 未知 TASK=$TASK（可用 armcrawl / stand2prone / prone2stand / both / all3）"; exit 2
+    echo "[ERR] 未知 TASK=$TASK（可用 armcrawl / stand2prone / prone2stand / turn / turn_left / turn_right / turn_straight / both / all3）"; exit 2
     ;;
 esac
 
@@ -130,6 +147,7 @@ import mjlab.tasks.crab  # noqa: F401
 want = ["Elf3-Armcrawl", "Elf3-Armcrawl-Play",
         "Elf3-Stand2Prone", "Elf3-Stand2Prone-Play",
         "Elf3-Prone2Stand", "Elf3-Prone2Stand-Play"]
+turn_want = ["Elf3-Armcrawl-Straight", "Elf3-Armcrawl-Left", "Elf3-Armcrawl-Right"]
 have = [t for t in list_tasks() if "Armcrawl" in t or "Stand2Prone" in t or "Prone2Stand" in t]
 print("已注册:", have)
 missing = [w for w in want if w not in have]
@@ -137,6 +155,11 @@ if missing:
     print(f"[ERR] 缺任务 {missing}")
     print("      往上翻 [armcrawl][ERR] 的具体原因；参考表缺失最常见")
     sys.exit(1)
+turn_missing = [w for w in turn_want if w not in have]
+if turn_missing:
+    print(f"[warn] 缺转向任务 {turn_missing}（参考表无 turn_* 键组或旧版）；"
+          "TASK=turn 不可用，其余任务正常。"
+          "补救：python scripts/armcrawl_turn.py && python train/assets/build_armcrawl_ref.py")
 print("armcrawl + stand2prone + prone2stand 任务齐全 ✔")
 PY
 }
@@ -198,13 +221,14 @@ export_one() {
     EXP="${EXPS[$i]}"
     local pt; pt="$(latest_ckpt)" || exit 1
     step "导出 ONNX + 观测契约（${TASKS_TRAIN[$i]}），checkpoint = $pt"
-    if [ "${TASKS_TRAIN[$i]}" = "Elf3-Stand2Prone" ]; then
-      "$BIN_PY" train/export_onnx.py --armcrawl-s2p --checkpoint "$pt"
-    elif [ "${TASKS_TRAIN[$i]}" = "Elf3-Prone2Stand" ]; then
-      "$BIN_PY" train/export_onnx.py --armcrawl prone2stand --checkpoint "$pt"
-    else
-      "$BIN_PY" train/export_onnx.py --armcrawl --checkpoint "$pt"
-    fi
+    case "${TASKS_TRAIN[$i]}" in
+      Elf3-Stand2Prone) "$BIN_PY" train/export_onnx.py --armcrawl-s2p --checkpoint "$pt" ;;
+      Elf3-Prone2Stand) "$BIN_PY" train/export_onnx.py --armcrawl prone2stand --checkpoint "$pt" ;;
+      Elf3-Armcrawl-Straight) "$BIN_PY" train/export_onnx.py --armcrawl turn_straight --checkpoint "$pt" ;;
+      Elf3-Armcrawl-Left) "$BIN_PY" train/export_onnx.py --armcrawl turn_left --checkpoint "$pt" ;;
+      Elf3-Armcrawl-Right) "$BIN_PY" train/export_onnx.py --armcrawl turn_right --checkpoint "$pt" ;;
+      *) "$BIN_PY" train/export_onnx.py --armcrawl --checkpoint "$pt" ;;
+    esac
   done
 }
 

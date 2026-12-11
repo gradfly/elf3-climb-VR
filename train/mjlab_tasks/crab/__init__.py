@@ -23,6 +23,7 @@ from .env_cfg import crab_env_cfg
 from .env_cfg_residual import crab_residual_env_cfg
 from .rl_cfg import (
     elf3_armcrawl_ppo_runner_cfg,
+    elf3_armcrawl_turn_ppo_runner_cfg,
     elf3_stand2prone_ppo_runner_cfg,
     elf3_prone2stand_ppo_runner_cfg,
     elf3_crab_ppo_runner_cfg,
@@ -172,6 +173,30 @@ except Exception as _e:                                   # noqa: BLE001
     print(f"[armcrawl][ERR] 注册失败，本次不注册 Elf3-Armcrawl-*：{_e!r}")
     print("[armcrawl][ERR] 最常见原因：train/assets/ref_tables/armcrawl_ref_v1.npz 缺失，"
           "\n               补救：python scripts/armcrawl_cycle.py && "
+          "python train/assets/build_armcrawl_ref.py")
+
+# ---- 匍匐转向三任务（直行/左转/右转；heading 观测 + heading_track 奖励）----
+# 参考由 scripts/armcrawl_turn.py 生成 turn_{mode}.npz 后烘焙进 armcrawl_ref_v1.npz：
+#     python scripts/armcrawl_turn.py
+#     python train/assets/build_armcrawl_ref.py
+# 三者 obs 136 维（比直线多 2 维 heading_err sincos），checkpoint 互不通用。
+try:
+    for _mode, _tag in (("straight", "Straight"), ("left", "Left"), ("right", "Right")):
+        _key = f"armcrawl_{_mode}"
+        _tn_cfg = armcrawl_env_cfg(play=False, key=_key)
+        _tn_play = armcrawl_env_cfg(play=True, key=_key)
+        _tn_rl = elf3_armcrawl_turn_ppo_runner_cfg(_mode)
+        for _suffix in ("", "-Play"):
+            register_mjlab_task(
+                task_id=f"Elf3-Armcrawl-{_tag}{_suffix}",
+                env_cfg=_tn_cfg, play_env_cfg=_tn_play,
+                rl_cfg=_tn_rl, runner_cls=VelocityOnPolicyRunner,
+            )
+        print(f"[armcrawl-turn] 已注册 Elf3-Armcrawl-{_tag} / -Play（{_key}）")
+except Exception as _e:                                   # noqa: BLE001
+    print(f"[armcrawl-turn][ERR] 注册失败，本次不注册 Elf3-Armcrawl-{{Straight,Left,Right}}：{_e!r}")
+    print("[armcrawl-turn][ERR] 常见原因：参考表缺 armcrawl_{straight,left,right}/* 键组；"
+          "\n                    重跑 python scripts/armcrawl_turn.py && "
           "python train/assets/build_armcrawl_ref.py")
 
 # ---- stand2prone（站立→俯卧首帧过渡，与匍匐爬行严格区分）----
