@@ -30,6 +30,8 @@ class TrajRef:
     meta: dict
     xy: torch.Tensor | None = None      # [T, 2] 基座水平位置；蹲起表无此键时为 None
     heading: torch.Tensor | None = None  # [T] 机体绕世界 Z 的航向（弧度）；直行/过渡表无此键时为 None
+    quat: torch.Tensor | None = None     # [T, 4] 基座四元数 (w,x,y,z)；出生姿态必须用它，
+    #                                      老表无此键时为 None（退回默认朝向）
 
     @property
     def T(self) -> int:
@@ -62,6 +64,8 @@ def load_traj(path: str, key: str, device: torch.device | str = "cpu") -> TrajRe
             if f"{key}/xy" in d else None),
         heading=(torch.as_tensor(np.asarray(d[f"{key}/heading"], dtype=np.float32), device=device)
                  if f"{key}/heading" in d else None),
+        quat=(torch.as_tensor(np.asarray(d[f"{key}/quat"], dtype=np.float32), device=device)
+              if f"{key}/quat" in d else None),
     )
     _CACHE[ck] = traj
     return traj

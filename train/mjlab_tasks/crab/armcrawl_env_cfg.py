@@ -193,10 +193,16 @@ def _retune_events(cfg, play: bool) -> None:
 
 
 def _set_init_pose(cfg, key: str = KEY_CRAWL) -> None:
-    """出生姿态 = 参考第 0 帧；xy 固定 0，z/q 取参考。
+    """出生姿态 = 参考第 0 帧；xy 固定 0，z/q/**quat** 取参考。
 
     必先 deepcopy：robot_cfg.KEYFRAME 是模块级共享对象，多任务注册会互相覆盖。
     参考表 xy 是世界坐标（0 -> 0.8 m），相对化只在 armcrawl_mdp.base_xy_err 内做。
+
+    ⚠️ **必须设 rot（基座四元数）**：2026-12-11 实测踩坑，漏设时
+    `InitialStateCfg.rot` 保持默认单位四元数（站立朝向），prone2stand 出生就成了
+    「俯卧关节 + 站立躯干朝向」的折叠态 —— reset 那一帧朝向误差就已经是 90°，
+    0.2 s 内弹开翻面，前四轮训练全灭（episode 卡 21~24 帧、朝向误差 125°）。
+    s2p 首帧本就是站立所以一直没暴露。
     """
     traj = load_traj(REF_TABLE, key)
     q0 = traj.q[0].cpu().numpy()
@@ -205,7 +211,12 @@ def _set_init_pose(cfg, key: str = KEY_CRAWL) -> None:
     ent.init_state = copy.deepcopy(ent.init_state)
     ent.init_state.pos = (0.0, 0.0, z0)
     ent.init_state.joint_pos = {n: float(v) for n, v in zip(JOINT_NAMES, q0)}
-    print(f"[{key}] 出生 (x=0.000, y=0.000, z={z0:.3f}) m，"
+    rot_note = "默认朝向(参考表无 quat 键)"
+    if traj.quat is not None:
+        quat0 = [float(v) for v in traj.quat[0].cpu().numpy()]
+        ent.init_state.rot = tuple(quat0)
+        rot_note = "quat=" + ", ".join(f"{v:+.4f}" for v in quat0)
+    print(f"[{key}] 出生 (x=0.000, y=0.000, z={z0:.3f}) m，{rot_note}，"
           f"参考 {traj.T} 帧 / {traj.duration:.2f} s")
 
 

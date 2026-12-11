@@ -98,6 +98,14 @@ def build_one(src: Path = SRC, key: str = KEY) -> dict:
 
     q = qpos[:, 7:36].astype(np.float32)
     z = qpos[:, 2].astype(np.float32)
+    # 基座四元数 (w,x,y,z) 归一化后入库：**出生姿态必须用它**。
+    # 2026-12-11 实测踩坑：训练侧 _set_init_pose 只设了关节角和高度，没设
+    # InitialStateCfg.rot（默认单位四元数=站立朝向），prone2stand 出生就是
+    # 「俯卧关节 + 站立朝向」的折叠态，reset 帧朝向误差就是 90°，0.2 s 内弹开翻面，
+    # 前四轮训练全灭（episode 卡 21~24 帧）。s2p 首帧本就是站立所以没暴露。
+    quat = qpos[:, 3:7].astype(np.float64)
+    quat = quat / np.linalg.norm(quat, axis=-1, keepdims=True)
+    quat = quat.astype(np.float32)
     xy = qpos[:, :2].astype(np.float32)
     # 转向轨迹带 heading [T]（机体绕世界 Z 的航向，弧度）；直行/过渡段没有该键，
     # 用 0 兜底 —— 老表零改动继续可用。
@@ -132,6 +140,7 @@ def build_one(src: Path = SRC, key: str = KEY) -> dict:
 
     return dict(
         q=q, z=z, xy=xy, up=up, pitch=pitch, heading=heading, time=t,
+        quat=quat,
         dt=np.float32(dt), names=np.array(JOINT_NAMES),
         meta=np.array(dict(key=key, source=src.name, builder="armcrawl_ik",
                            z0=float(z[0]), z_end=float(z[-1]),
