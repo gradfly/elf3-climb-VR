@@ -263,6 +263,9 @@ def armcrawl_env_cfg(play: bool = False, key: str = KEY_CRAWL):
         KEY_CRAWL: (0.40, 0.20, 0.45),
         KEY_S2P: (0.30, 0.15, 0.30),
         KEY_P2S: (0.40, 0.20, 0.40),
+        # 转向三任务是爬行的刚体旋转变体，关节角同直线 → 沿用爬行残差幅度。
+        # 缺这三组会在 armcrawl_env_cfg(key="armcrawl_straight") 抛 KeyError 导致 turn 任务注册失败。
+        **{k: (0.40, 0.20, 0.45) for k in KEY_TURN},
     }[key]
     cfg.actions["joint_pos"] = TrajTrackActionCfg(
         entity_name="robot",
