@@ -142,10 +142,14 @@ def _build_rewards(cfg, key: str = KEY_CRAWL) -> None:
                                        params={"sigma": 0.30, "legs_only": True})
         r["height_track"] = RewardTermCfg(func=S.height_track, weight=2.5, params={"sigma": 0.05})
         r["up_track"] = RewardTermCfg(func=S.up_track, weight=2.0, params={"sigma": 0.20})
-        rate_penalty = -0.05
+        # 2026-12-11 实测第一轮（400 iter 内 episode 卡在 ~21 帧、朝向误差 122°=
+        # 策略把机体翻面）：-0.05 的动作变化率惩罚 + 0.25 的 z 容差让俯卧起步阶段
+        # 稍一动就摔、摔了就被杀，学习信号只剩 0.4 s。放松到 -0.02 允许撑地发力。
+        rate_penalty = -0.02
     r["joint_pos_limits"] = RewardTermCfg(func=mdp.joint_pos_limits, weight=-1.0)
     r["action_rate_l2"] = RewardTermCfg(func=mdp.action_rate_l2, weight=rate_penalty)
-    r["alive"] = RewardTermCfg(func=S.alive, weight=0.5)
+    # 起身段 alive 加倍：早期"多活一会儿"必须比"立刻摔死"更划算，否则策略学不到撑地。
+    r["alive"] = RewardTermCfg(func=S.alive, weight=1.0 if key == KEY_P2S else 0.5)
     r["is_terminated"] = RewardTermCfg(func=X.is_terminated, weight=-100.0, params={})
     r["armcrawl_probe"] = RewardTermCfg(func=A.armcrawl_probe,
                                         weight=1e-9, params={})
@@ -156,9 +160,10 @@ def _build_terminations(cfg, key: str = KEY_CRAWL) -> None:
     t.clear()
     t["time_out"] = TerminationTermCfg(func=mdp.time_out, time_out=True)
     t["traj_finished"] = TerminationTermCfg(func=S.traj_finished, time_out=True)
-    # 起身段 z 偏离收紧到 0.25m：摔倒/没站起来及时终止，避免学到摔姿硬撑；
-    # 爬行/下落段保持 0.35（-down 过渡中基座高度本就大范围变化）。
-    z_tol = 0.25 if key == KEY_P2S else 0.35
+    # 2026-12-11 实测第一轮：p2s 用 0.25 时俯卧起步稍翻面就被杀（episode 卡 21 帧、
+    # reward 400 iter 不涨），改为与其它段一致的 0.35，给撑地阶段留出学习窗口。
+    # 摔倒/没站起来的惩罚改由 height_track(σ0.05,w2.5) 与 is_terminated 承担。
+    z_tol = 0.35
     t["traj_z_far"] = TerminationTermCfg(func=A.traj_z_far,
                                           params={"max_err": z_tol})
     # 参考一周期 0.80 m，容差 1.0 m；完全不走原位比划不会被这条杀掉
