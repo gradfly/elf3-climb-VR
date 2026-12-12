@@ -691,6 +691,19 @@ def main() -> int:
     # _resolve 在 crawl-omni 模式下把信息放在 squat 同名返回槽里（带 crawl_omni 标记）
     crawl_omni = squat if (squat and squat.get("crawl_omni")) else None
     armcrawl = squat if (squat and squat.get("armcrawl")) else None
+    if obs_dim is None:
+        # env.reset() 拿不到观测维度（armcrawl play env 在 --device cpu 下实测会失败）
+        # 但 runner 导出已成功时，用 ONNX 声明的输入维度兜底，否则 _write_contract
+        # 里 int(obs_dim) 直接 TypeError（2026-12-12 实测踩坑）。
+        try:
+            import onnxruntime as _ort
+            _s = _ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
+            _sh = list(_s.get_inputs()[0].shape)
+            if _sh and isinstance(_sh[-1], int):
+                obs_dim = _sh[-1]
+                print(f"[info] obs_dim 由 ONNX 输入维度兜底 = {obs_dim}")
+        except Exception as e:                                  # noqa: BLE001
+            print(f"[warn] ONNX 维度兜底失败（{e!r}）；契约 observation_dim 可能缺失")
     if not args.no_contract:
         cj = _write_contract(out, task, ckpt, obs_dim, obs_terms, engine,
                              None if (crawl_omni or armcrawl) else squat, verify,
