@@ -116,7 +116,13 @@ def main() -> int:
     ap.add_argument("--key", required=True, choices=sorted(CLIP))
     ap.add_argument("--open-loop", action="store_true", help="零残差对照（不用策略）")
     ap.add_argument("--gain-scale", type=float, default=1.0)
-    ap.add_argument("--render", action="store_true")
+    ap.add_argument("--render", action="store_true", help="导出 9 帧关键帧拼图")
+    ap.add_argument("--gif", action="store_true", help="导出整段动作 GIF")
+    ap.add_argument("--gif-every", type=int, default=2,
+                    help="每隔几帧取一帧（2 = 25 fps，50 Hz 仿真）")
+    ap.add_argument("--gif-size", default="480x270", help="GIF 宽x高")
+    ap.add_argument("--gif-azimuth", type=float, default=115.0)
+    ap.add_argument("--gif-elevation", type=float, default=-12.0)
     ap.add_argument("--tag", default=None)
     args = ap.parse_args()
 
@@ -308,6 +314,37 @@ def main() -> int:
             print(f"-> {p}")
         except Exception as e:                                # noqa: BLE001
             print(f"[warn] 渲染失败：{e!r}")
+
+    if args.gif:
+        try:
+            from PIL import Image
+            gw, gh = (int(v) for v in args.gif_size.lower().split("x"))
+            opt = mujoco.MjvOption()
+            r = mujoco.Renderer(m, gh, gw)
+            torso = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
+            cam = mujoco.MjvCamera()
+            mujoco.mjv_defaultFreeCamera(m, cam)
+            cam.distance = 2.6
+            cam.azimuth = args.gif_azimuth
+            cam.elevation = args.gif_elevation
+            frames = []
+            step = max(1, int(args.gif_every))
+            for fi in range(0, T, step):
+                d.qpos[:] = qpos_hist[fi]
+                d.qvel[:] = 0.0
+                mujoco.mj_forward(m, d)
+                cam.lookat[:] = d.xpos[torso]
+                r.update_scene(d, camera=cam, scene_option=opt)
+                frames.append(Image.fromarray(r.render()).convert("RGB"))
+            r.close()
+            dur = int(round(1000 * 0.02 * step))
+            p = OUT / f"verify_{tag}.gif"
+            frames[0].save(p, save_all=True, append_images=frames[1:],
+                           duration=dur, loop=0, optimize=False)
+            print(f"-> {p}  ({len(frames)} 帧 / {gw}x{gh} / {dur} ms 每帧 / "
+                  f"{p.stat().st_size / 1e6:.1f} MB)")
+        except Exception as e:                                # noqa: BLE001
+            print(f"[warn] GIF 导出失败：{e!r}")
     return 0
 
 
