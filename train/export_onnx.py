@@ -484,6 +484,36 @@ def _stamp_deploy_metadata(out: Path, obs_terms: list[str], mode: str) -> None:
     print(f"[OK] 写入部署 metadata：{len(md)} 键，观测 {n} 项 ({mode})")
 
 
+def _override_default_joint_pos(out: Path, env) -> None:
+    """用 env 里 entity 的真实 default 覆盖 metadata 的 default_joint_pos。
+
+    模板里的 default_joint_pos 是 robot_cfg.DEFAULT_JOINT_POS（站立默认姿态），但
+    armcrawl 三段的 `_set_init_pose` 把 `init_state.joint_pos` 覆盖成了**参考首帧**
+    （俯卧姿态），mjlab 的 `joint_pos_rel(biased=True)` 减的是 entity 的 default，
+    也就是参考首帧。两者相差约 2 rad —— 部署侧照 metadata 拼 joint_pos 会让策略
+    完全失效（2026-12-12 本机闭环验证实测：只有用参考首帧做 default 才能站起）。
+    """
+    try:
+        import onnx
+        ent = env.scene["robot"]
+        dj = ent.data.default_joint_pos[0].detach().float().cpu().numpy()
+        names = list(getattr(ent, "joint_names", []) or [])
+        model = onnx.load(str(out))
+        for p in model.metadata_props:
+            if p.key == "default_joint_pos":
+                old = p.value
+                p.value = ",".join(f"{float(v):.3f}" for v in dj)
+                onnx.save(model, str(out))
+                print(f"[OK] default_joint_pos 已改为 entity 实际 default（{len(dj)} 维，"
+                      f"关节顺序 {len(names)} 个）")
+                print(f"     旧值前 6：{', '.join(old.split(',')[:6])}")
+                print(f"     新值前 6：{', '.join(f'{float(v):.3f}' for v in dj[:6])}")
+                return
+        print("[warn] metadata 里没有 default_joint_pos，跳过覆盖")
+    except Exception as e:                                      # noqa: BLE001
+        print(f"[warn] default_joint_pos 覆盖失败（{e!r}）；部署侧请改用参考首帧做 default")
+
+
 def _write_contract(out: Path, task: str, ckpt, obs_dim, obs_terms,
                     engine: str, squat, verify: dict,
                     crawl_omni=None, armcrawl=None) -> Path:
@@ -678,6 +708,10 @@ def main() -> int:
         except Exception as e:                                  # noqa: BLE001
             print(f"[ERR] 部署 metadata 写入失败：{e}", file=sys.stderr)
             return 6
+        # armcrawl 三段的 entity default 被 _set_init_pose 覆盖成参考首帧，
+        # 模板里的 robot_cfg 常量不再适用（差约 2 rad），必须改写。
+        if args.armcrawl:
+            _override_default_joint_pos(out, base)
 
     verify = {"verified": None, "reason": "--skip-verify"}
     if not args.skip_verify:
