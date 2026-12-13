@@ -92,8 +92,11 @@ def build_turn(qline: np.ndarray, mode: str, radius: float = RADIUS) -> dict:
             q[i, 0] = qline[i, 0]
             q[i, 1] = qline[i, 1]
         else:
-            # 圆弧积分：x = R sin(a), y = sign*R (1-cos(a))
-            q[i, 0] = radius * math.sin(a)
+            # 圆弧积分：沿自身 +x 前进 ds，航向 a = sign*s/R。
+            #   x = (R/sign) sin(a) = sign*R sin(a)
+            #   y = (R/sign) (1-cos(a)) = sign*R (1-cos(a))
+            # ⚠️ x 必须带 sign：right(sign=-1) 时 sin(a)<0，漏 sign 会让位移反向（倒着走）。
+            q[i, 0] = sign * radius * math.sin(a)
             q[i, 1] = sign * radius * (1.0 - math.cos(a))
         q[i, 3:7] = qmul(qz(yaw), PRONE_QUAT)
     return dict(qpos=q, heading=heading, meta=dict(
@@ -114,13 +117,19 @@ def check(kin: ArmKin, q: np.ndarray, heading: np.ndarray, meta: dict) -> tuple[
     dq = float(np.degrees(np.abs(np.diff(q[:, 7:36], axis=0))).max())
     n_bad = int((mins < -8e-3).sum())
     mono = bool(np.all(np.diff(heading) >= -1e-9) or np.all(np.diff(heading) <= 1e-9))
+    # 位移方向必须与航向一致：圆弧弦方向 ≈ yaw_end/2（漏 sign 时 right 会差 180°）。
+    disp_ang = math.atan2(float(q[-1, 1] - q[0, 1]), float(q[-1, 0] - q[0, 0]))
+    expect_ang = float(heading[-1]) / 2.0
+    dir_err = abs(math.degrees(disp_ang - expect_ang))
     L.append(f"[{meta['turn_mode']:8s}] {len(q)}帧/{len(q)*DT:.2f}s "
              f"R={meta['radius']} yaw_end={meta['yaw_end_deg']:+.2f}° "
              f"travel={meta['travel_m']:.3f}m")
     L.append(f"  最低点 {mins.min()*1000:+.1f}mm 穿地帧 {n_bad} 自碰对 {coll} "
              f"max|Δq| {dq:.2f}° heading单调 {mono} 首yaw={math.degrees(heading[0]):+.2f}°")
+    L.append(f"  位移角 {math.degrees(disp_ang):+.2f}° / 期望 {math.degrees(expect_ang):+.2f}° "
+             f"偏差 {dir_err:.2f}° (判据 <2°)")
     ok = (n_bad == 0 and coll == 0 and dq < 12.0 and mono
-          and abs(heading[0]) < 1e-9)
+          and abs(heading[0]) < 1e-9 and dir_err < 2.0)
     L.append(f"  结论：{'PASS' if ok else 'FAIL'}")
     return "\n".join(L), bool(ok)
 
