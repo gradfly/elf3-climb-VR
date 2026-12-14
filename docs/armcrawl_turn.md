@@ -123,9 +123,34 @@ verify_policy.py` 与 5 份 ONNX + 参考表（s2p、p2s、turn straight/left/ri
    长回合位移精度有限；首跑务必吊架 + `btn_2` 急停 + IMU 失联保护。
 4. 三份 turn 是**独立 checkpoint**，切状态 = 切 ONNX，不是单一条件化策略。
 
+### 部署命令（本机无法直连真机时照此执行）
+
+```bash
+PKG=sim/vendor/bxi_controller_ros2/src/bxi_example_py_elf3
+ROBOT=<真机 user@host>
+scp -r $PKG/mods/com.bxi.armcrawl_actions $ROBOT:/opt/bxi/bxi_rl_controller_ros2_example/mods/
+scp $PKG/bxi_example_py_elf3/framework/runtime/state_machine.py \
+    $PKG/bxi_example_py_elf3/framework/runtime/mod_loader.py \
+    $ROBOT:/opt/bxi/bxi_rl_controller_ros2_example/bxi_example_py_elf3/framework/runtime/
+# 真机上
+cd /opt/bxi/bxi_rl_controller_ros2_example
+colcon build --packages-select bxi_example_py_elf3 && source install/setup.bash
+ros2 topic echo /motion_commands       # 标定 TR/x/LB/RB 后修改 mod.yaml，enable: true
+python3 launch/example_launch_demo_hw.py
+```
+
 ## 9. 自检记录
 
 - 三条轨迹：自碰 0、穿地 0、max|Δq| 7.98°/帧、heading 单调、首 yaw=0 —— PASS。
 - heading 字段 vs 四元数提取：误差 0.0000°（numpy + torch 双验）。
 - 全部改动文件 Python/shell 语法检查 PASS。
 - 本机无 mjlab（在训练机），未做配置构建冒烟；语法与逻辑已核对。
+
+Mod 适配层（2026-12-14）自检：
+- `python mods/com.bxi.armcrawl_actions/verify_policy.py`：5 份 ONNX obs 134/136、
+  帧数 243/486/100、clip 字典、对拍误差 <1e-3、坏 p2s md5 拦截、事件冲突、循环边界
+  max|Δq_target| 0.020~0.065 rad —— 全 PASS。
+- `PYTHONPATH=. python test/test_remote_event_chord.py`：旧单键行为不变 + 组合键
+  debounce/held 判定 + held pair 冲突拒绝 —— 4/4 PASS。
+- 真机 SSH（`ssh elf3`，223.109.239.30:20628）当前 connection refused，未能实际部署；
+  `mod.yaml` 保持 `enable: false`，待现场标定后启用。
