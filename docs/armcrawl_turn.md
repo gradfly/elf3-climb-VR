@@ -95,19 +95,33 @@ python train/export_onnx.py --armcrawl turn_left     --checkpoint <pt>
 python train/export_onnx.py --armcrawl turn_right    --checkpoint <pt>
 ```
 
-## 8. 真机部署仍缺的部分（下一步）
+## 8. 真机 Mod 适配层（已实现，待上机标定）
 
-本交付只到「训练策略」。要真机遥控转向还需：
-1. **新建 Mod** `com.bxi.armcrawl_actions`（照搬 `com.bxi.crawl_omni_actions`）：
-   `mod.yaml + plugin.py + state.py + 残差策略 + assets/`，`plugin.py` 里
-   `context.asset("assets/armcrawl_left.onnx")` 等。
-2. **遥控器接线**：用 `btn_10` 空闲值（1 或 9+；7 已被 crawl_omni/normal_depth 占用）
-   触发进入匍匐 Straight/Left/Right 状态，`btn_2=zero_torque` 保留急停。
-   注意：现在三策略是**独立 checkpoint**，按键切状态 = 切 ONNX 策略，不是单一条件化策略。
-3. **航向反馈真机缺口**：heading_err 需要机体航向（IMU 有），参考 heading 由帧计数查表；
-   无 odom 时 xy_track 仍退化（原地比划），转向靠 heading_track 可部分工作，但精度有限。
-4. 上机前 `ros2 topic echo /motion_commands` 实测遥控器能否输出所选 btn value
-   （`docs/squat_hw_deploy.md:156-157`）。
+`sim/vendor/bxi_controller_ros2/src/bxi_example_py_elf3/mods/com.bxi.armcrawl_actions/`
+已建好，包含 `plugin.py / mod.yaml / state.py / armcrawl_residual_policy.py /
+verify_policy.py` 与 5 份 ONNX + 参考表（s2p、p2s、turn straight/left/right）：
+
+- 状态流转：`basic_actions/normal --(TR+x)--> armcrawl_stand2prone --(finished)-->
+  armcrawl_crawl --(TR+x)--> armcrawl_prone2stand --(finished)--> normal`。
+- 右摇杆 `vel_des.x` 只调「100 帧周期推进节奏」（死区停帧、满杆 20 ms/帧），
+  不改 50 Hz 控制周期、不缩放 q_ref；LB/RB 边沿切换 straight/left/right ONNX，
+  只在周期边界生效，换周期用 10 帧混合消除 0.108 rad 的参考首尾差。
+- 通用遥控器适配器已支持组合键：
+  `RemoteEventAdapter` 新增 `require_held`/`debounce_cycles`，
+  `mod_loader._validate_remote_inputs` 同步放宽字段白名单并禁止 held pair 撞单键事件
+  （回归脚本 `test/test_remote_event_chord.py`）。
+- 离线自检：`python mods/com.bxi.armcrawl_actions/verify_policy.py` —— 5 份 ONNX
+  metadata/维度/帧数/clip 对拍、坏 p2s ONNX md5 拦截、循环边界目标连续性、事件冲突全 PASS。
+
+**仍需在真机完成（不要跳过）**：
+1. `mod.yaml` 中 `armcrawl_toggle` / LB / RB 的 6 个 slot/value 目前是占位值，
+   `enable: false`。先 `ros2 topic echo /motion_commands` 实测 TR+x/LB/RB/右摇杆字段，
+   填完占位并检查 pair 冲突，再改 `enable: true`、重新 `colcon build`。
+2. 确认 IMU 能提供绝对航向；否则在 `plugin.py` 把 `USE_IMU_HEADING=False`，
+   转向退化为开环（会明显不准，只允许吊架短时验证）。
+3. 无 odom 时 `base_lin_vel/traj_xy_err/traj_height_err` 填 0 属近似，
+   长回合位移精度有限；首跑务必吊架 + `btn_2` 急停 + IMU 失联保护。
+4. 三份 turn 是**独立 checkpoint**，切状态 = 切 ONNX，不是单一条件化策略。
 
 ## 9. 自检记录
 

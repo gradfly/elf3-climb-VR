@@ -1,0 +1,151 @@
+schema: 1
+id: com.bxi.armcrawl_actions
+name: 自训匍匐爬行（站立→趴→转向爬行→站）
+version: 1.0.0
+api: ">=4,<5"
+# 组合键 slot/value 尚未在真机标定：完成 ros2 topic echo /motion_commands
+# 并填完下面 6 个 PLACEHOLDER 后，再把 enable 改为 true。
+enable: false
+entrypoint: plugin:create_mod
+visibility: public
+requires:
+  - id: com.bxi.basic_actions
+    version: ">=1,<2"
+conflicts: []
+python_exports: []
+runtime_requirements:
+  python: []
+  ros: []
+  system: []
+
+# ---------------------------------------------------------------------------
+# 遥控器事件：全部是 PLACEHOLDER，必须按真机实测填写。
+#   btn_10 已占用 3/4(squat)、5(applause)、6(hello)、7(crawl_omni)、8(lie_down)；
+#   btn_1=1/2、btn_2=1、btn_3..btn_9=1 也都已占用。
+#   require_held 的 (slot,value) 绝不能等于任何单键事件的触发 pair，
+#   否则按住修饰键时该单键事件会被持续触发（mod_loader 会直接拒绝加载）。
+# ---------------------------------------------------------------------------
+events:
+  armcrawl_toggle:
+    slot: btn_9            # PLACEHOLDER: x 键所在 slot
+    value: 9               # PLACEHOLDER: x 键对应 value（避开已占用的 1）
+    require_held:
+      slot: btn_8          # PLACEHOLDER: TR 键所在 slot
+      value: 9             # PLACEHOLDER: TR 按住时的 value
+    debounce_cycles: 3
+  armcrawl_lb_down:
+    slot: btn_6            # PLACEHOLDER: LB 按下
+    value: 9
+  armcrawl_lb_up:
+    slot: btn_6
+    value: 8               # PLACEHOLDER: LB 松开
+  armcrawl_rb_down:
+    slot: btn_5            # PLACEHOLDER: RB 按下
+    value: 9
+  armcrawl_rb_up:
+    slot: btn_5
+    value: 8               # PLACEHOLDER: RB 松开
+
+speed_profiles:
+  armcrawl_stand2prone:
+    vx_scale: 0.0
+    vx_min: 0.0
+    vx_max: 0.0
+    vy_scale: 0.0
+    yaw_scale: 0.0
+  armcrawl_crawl:
+    # 节奏调速直接读 ctx.current_raw_cmd_vel[0]，此 profile 只用于框架接口一致性
+    vx_scale: 1.0
+    vx_min: 0.0
+    vx_max: 1.0
+    vy_scale: 0.0
+    yaw_scale: 0.0
+  armcrawl_prone2stand:
+    vx_scale: 0.0
+    vx_min: 0.0
+    vx_max: 0.0
+    vy_scale: 0.0
+    yaw_scale: 0.0
+
+states:
+  armcrawl_stand2prone:
+    speed_profile: armcrawl_stand2prone
+    manifest:
+      label: 站立转匍匐
+      priority: 910
+      group: Advanced
+      icon: arrow_downward
+      confirm: true
+      confirm_message: 请确认周围1米无障碍，首次务必上吊架
+  armcrawl_crawl:
+    speed_profile: armcrawl_crawl
+    manifest:
+      label: 匍匐爬行（右摇杆前进 / LB-RB 转向）
+      priority: 900
+      group: Advanced
+      icon: accessibility
+      confirm: true
+      confirm_message: 爬行中仅允许零力矩安全打断
+  armcrawl_prone2stand:
+    speed_profile: armcrawl_prone2stand
+    manifest:
+      label: 匍匐转站立
+      priority: 890
+      group: Advanced
+      icon: arrow_upward
+      confirm: true
+      confirm_message: 请确认周围1米无障碍
+
+routes:
+  # 入口：走路态 --TR+x--> 站立转匍匐
+  - from: com.bxi.basic_actions/normal
+    event: armcrawl_toggle
+    to: armcrawl_stand2prone
+    transition: soft_switch
+
+  # 出口：爬行态 --TR+x--> 匍匐转站立
+  - from: armcrawl_crawl
+    event: armcrawl_toggle
+    to: armcrawl_prone2stand
+    transition: soft_switch
+
+  # 三态都保留 btn_2 零力矩安全强制打断
+  - from: armcrawl_stand2prone
+    event: com.bxi.basic_actions/zero_torque
+    to: com.bxi.basic_actions/zero_torque
+  - from: armcrawl_crawl
+    event: com.bxi.basic_actions/zero_torque
+    to: com.bxi.basic_actions/zero_torque
+  - from: armcrawl_prone2stand
+    event: com.bxi.basic_actions/zero_torque
+    to: com.bxi.basic_actions/zero_torque
+
+# LB/RB 改变转向模式；松开回直行。只在 100 帧周期边界生效（见 state.py）。
+actions:
+  - from: armcrawl_crawl
+    event: armcrawl_lb_down
+    action: turn_left_on
+    manifest:
+      label: 左转（LB 按住）
+  - from: armcrawl_crawl
+    event: armcrawl_lb_up
+    action: turn_left_off
+    manifest:
+      label: 回直行（LB 松开）
+  - from: armcrawl_crawl
+    event: armcrawl_rb_down
+    action: turn_right_on
+    manifest:
+      label: 右转（RB 按住）
+  - from: armcrawl_crawl
+    event: armcrawl_rb_up
+    action: turn_right_off
+    manifest:
+      label: 回直行（RB 松开）
+
+# 说明：
+# - stand2prone→crawl→prone2stand→normal 的段间完成切换由 state.py 代码驱动，
+#   不写成 route（route 不支持“动作完成”事件）。
+# - IMU 失联保护由 daemon force=True 直接切状态，绕过 routes。
+# - 节奏调速阈值、IMU 航向开关、转向优先级在 state.py 顶部常量中配置
+#   （mod.yaml 顶层白名单不允许自定义字段）。

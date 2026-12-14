@@ -33,7 +33,15 @@ def load_state_machine_config(path: str) -> ConfigMap:
 
 
 class RemoteEventAdapter:
-    """Converts MotionCommands fields to named edge events."""
+    """Converts MotionCommands fields to named edge events.
+
+    Plain configs keep the original behaviour (single ``slot`` plus optional
+    integer ``value``, edge on change).  An event may additionally declare
+    ``require_held: {slot, value}`` and ``debounce_cycles``: it then fires only
+    while the held slot has continuously matched that value for the configured
+    number of cycles.  This enables chord bindings such as TR+x without
+    changing any existing Mod manifest.
+    """
 
     def __init__(
         self,
@@ -41,18 +49,72 @@ class RemoteEventAdapter:
         initial_values: Mapping[str, int] | None = None,
     ) -> None:
         self._event_slots = dict(event_slots)
-        self._last_values = {name: 0 for name in self._event_slots}
-        if initial_values:
-            self._last_values.update(
-                {
-                    name: int(value)
-                    for name, value in initial_values.items()
-                    if name in self._last_values
-                }
+        # held slot state: [slot, value, consecutive_matching_cycles, debounce]
+        self._held: dict[str, list[int | str]] = {}
+        tracked: set[str] = set()
+        for name, slot_config in self._event_slots.items():
+            slot_name = (
+                slot_config.get("slot") if isinstance(slot_config, Mapping)
+                else slot_config
             )
+            if isinstance(slot_name, str):
+                tracked.add(slot_name)
+            if not isinstance(slot_config, Mapping) or "require_held" not in slot_config:
+                continue
+            held = slot_config["require_held"]
+            if not isinstance(held, Mapping):
+                raise ValueError(
+                    f"remote event '{name}'.require_held must be a map with slot/value"
+                )
+            held_slot = held.get("slot")
+            held_value = held.get("value")
+            if not isinstance(held_slot, str) or not held_slot:
+                raise ValueError(
+                    f"remote event '{name}'.require_held.slot must be a string"
+                )
+            if isinstance(held_value, bool) or not isinstance(held_value, int):
+                raise ValueError(
+                    f"remote event '{name}'.require_held.value must be an integer"
+                )
+            debounce = slot_config.get("debounce_cycles", 3)
+            if (isinstance(debounce, bool) or not isinstance(debounce, int)
+                    or debounce < 0):
+                raise ValueError(
+                    f"remote event '{name}'.debounce_cycles must be a non-negative int"
+                )
+            self._held[name] = [held_slot, held_value, 0, debounce]
+            tracked.add(held_slot)
+
+        # Baselines are keyed by slot (not by event) so a held slot shared by
+        # several chords is sampled once per cycle.
+        self._last_values = {slot: 0 for slot in tracked}
+        if initial_values:
+            by_event: dict[str, str] = {}
+            for name, slot_config in self._event_slots.items():
+                slot_name = (
+                    slot_config.get("slot") if isinstance(slot_config, Mapping)
+                    else slot_config
+                )
+                if isinstance(slot_name, str):
+                    by_event[name] = slot_name
+            for key, value in initial_values.items():
+                slot = by_event.get(key, key)
+                if slot in self._last_values:
+                    self._last_values[slot] = int(value)
 
     def extract_events(self, msg: object, sync_only: bool = False) -> list[str]:
         events: list[str] = []
+        values = {
+            slot: int(getattr(msg, slot, 0)) for slot in self._last_values
+        }
+        for held in self._held.values():
+            held[2] = held[2] + 1 if values.get(str(held[0]), 0) == held[1] else 0
+        if sync_only:
+            self._last_values.update(values)
+            for held in self._held.values():
+                held[2] = 0
+            return events
+
         for event_name, slot_config in self._event_slots.items():
             if isinstance(slot_config, Mapping):
                 slot_name = slot_config.get("slot")
@@ -64,19 +126,25 @@ class RemoteEventAdapter:
                 raise ValueError(
                     f"remote event '{event_name}' must define a string slot"
                 )
-            value = int(getattr(msg, slot_name, 0))
-            previous = self._last_values.get(event_name, 0)
-            self._last_values[event_name] = value
-            if sync_only:
-                continue
+            value = values.get(slot_name, 0)
+            previous = self._last_values.get(slot_name, 0)
+            fired = False
             if expected_value is None and value != previous:
-                events.append(event_name)
+                fired = True
             elif (
                 expected_value is not None
                 and value == int(expected_value)
                 and value != previous
             ):
+                fired = True
+            if fired and event_name in self._held:
+                held = self._held[event_name]
+                needed = max(1, int(held[3]))
+                if int(held[2]) < needed:
+                    fired = False
+            if fired:
                 events.append(event_name)
+        self._last_values.update(values)
         return events
 
 

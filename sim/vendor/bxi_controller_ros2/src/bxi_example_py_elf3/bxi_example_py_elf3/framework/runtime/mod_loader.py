@@ -1754,12 +1754,19 @@ def _validate_remote_inputs(
     remote_events: Mapping[str, object],
 ) -> None:
     bindings: dict[str, tuple[str, int | None]] = {}
+    # Chord events declare a *held* (slot, value) pair in addition to their own
+    # trigger pair.  The held pair must not collide with any single-key event,
+    # otherwise holding the modifier would fire that event continuously.
+    single_pairs: list[tuple[str, str, int | None]] = []
+    held_pairs: list[tuple[str, str, int]] = []
     for event_name, raw_event in remote_events.items():
         if isinstance(raw_event, str):
             slot = raw_event
             value = None
         elif isinstance(raw_event, Mapping):
-            unknown = set(raw_event) - {"slot", "value"}
+            unknown = set(raw_event) - {
+                "slot", "value", "require_held", "debounce_cycles"
+            }
             if unknown:
                 raise ValueError(
                     f"remote event '{event_name}' has unknown fields: "
@@ -1781,7 +1788,55 @@ def _validate_remote_inputs(
             isinstance(value, bool) or not isinstance(value, int)
         ):
             raise ValueError(f"remote event '{event_name}'.value must be an integer")
+
+        if isinstance(raw_event, Mapping) and "require_held" in raw_event:
+            held = raw_event["require_held"]
+            if not isinstance(held, Mapping):
+                raise ValueError(
+                    f"remote event '{event_name}'.require_held must be a map"
+                )
+            unknown_held = set(held) - {"slot", "value"}
+            if unknown_held:
+                raise ValueError(
+                    f"remote event '{event_name}'.require_held has unknown fields: "
+                    f"{sorted(unknown_held)}"
+                )
+            held_slot = held.get("slot")
+            held_value = held.get("value")
+            if not isinstance(held_slot, str) or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]*", held_slot
+            ):
+                raise ValueError(
+                    f"remote event '{event_name}'.require_held.slot must be a valid "
+                    "slot name"
+                )
+            if isinstance(held_value, bool) or not isinstance(held_value, int):
+                raise ValueError(
+                    f"remote event '{event_name}'.require_held.value must be an integer"
+                )
+            held_pairs.append((event_name, held_slot, held_value))
+        else:
+            single_pairs.append((event_name, slot, value))
+
+        if isinstance(raw_event, Mapping) and "debounce_cycles" in raw_event:
+            debounce = raw_event["debounce_cycles"]
+            if isinstance(debounce, bool) or not isinstance(debounce, int) or debounce < 0:
+                raise ValueError(
+                    f"remote event '{event_name}'.debounce_cycles must be a "
+                    "non-negative int"
+                )
         bindings[event_name] = (slot, value)
+
+    for event_name, held_slot, held_value in held_pairs:
+        for other_name, other_slot, other_value in single_pairs:
+            if held_slot == other_slot and (
+                other_value is None or other_value == held_value
+            ):
+                raise ValueError(
+                    f"remote input conflict: chord event '{event_name}' holds "
+                    f"{held_slot}={held_value}, which also triggers single-key "
+                    f"event '{other_name}'"
+                )
 
     used_events: set[str] = set()
     for state_name, raw_state in states.items():
